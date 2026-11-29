@@ -19,6 +19,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import CONNECTION_CLOSED, CallToolResult, TextContent
 from sensai.util import logging
 
+from serena.config.serena_config import DEFAULT_FOLLOW_CWD_IDLE_TIMEOUT
 from serena.router.call_target import CallTarget
 from serena.router.project_facts import ProjectFacts, ProjectInspector
 from serena.router.status_file import ChildState, ChildStatus, StatusFile
@@ -241,7 +242,7 @@ class ChildPool:
     Use as an async context manager, entered and left by the same task.
     """
 
-    DEFAULT_IDLE_TIMEOUT = 60 * 60.0
+    DEFAULT_IDLE_TIMEOUT = DEFAULT_FOLLOW_CWD_IDLE_TIMEOUT
     DEFAULT_MAX_CHILDREN = 8
     DEFAULT_SWEEP_INTERVAL = 60.0
 

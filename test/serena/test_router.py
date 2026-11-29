@@ -557,6 +557,22 @@ class TestChildren:
         assert failed.is_error and "Serena child" in RouterHarness.text(failed)
         assert not recovered.is_error and "kept text" in RouterHarness.text(recovered)
 
+    def test_a_child_unused_for_the_configured_idle_timeout_is_stopped(self, tmp_path: Path) -> None:
+        async def scenario(router: RouterHarness) -> tuple[set[int], bool]:
+            await router.call("list_memories", router.main)
+            pids = _child_pids(str(router.main))
+
+            # wait for the router's periodic sweep for idle children
+            for _ in range(1200):
+                if not _child_pids(str(router.main)):
+                    return pids, True
+                await asyncio.sleep(0.1)
+            return pids, False
+
+        pids, stopped = run_router(tmp_path, scenario, config="projects: []\nfollow_cwd_idle_timeout: 1\n")
+
+        assert pids and stopped
+
 
 def _child_pids(root: str) -> set[int]:
     return {p.pid for p in psutil.Process().children(recursive=True) if "--project" in _cmdline(p) and root in _cmdline(p)}

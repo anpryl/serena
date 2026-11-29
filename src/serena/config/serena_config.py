@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 T = TypeVar("T")
 DEFAULT_TOOL_TIMEOUT: float = 240
+DEFAULT_FOLLOW_CWD_IDLE_TIMEOUT: float = 3600.0
 DictType = dict | CommentedMap
 TDict = TypeVar("TDict", bound=DictType)
 
@@ -842,6 +843,11 @@ class SerenaConfig(SharedConfig, ModeSelectionDefinitionWithBaseModes):
     tool_timeout: float = DEFAULT_TOOL_TIMEOUT
     """
     timeout for tool calls in seconds; if a tool takes longer than this, it is aborted and an error is returned.
+    """
+    follow_cwd_idle_timeout: float = DEFAULT_FOLLOW_CWD_IDLE_TIMEOUT
+    """
+    time in seconds after which the ``--follow-cwd`` router stops a child Serena (and with it its language servers)
+    that no call has used.
     """
 
     token_count_estimator: str = RegisteredTokenCountEstimator.CHAR_COUNT.name

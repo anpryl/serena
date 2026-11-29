@@ -157,6 +157,10 @@ ignored_memory_patterns: []
 # timeout, in seconds, after which tool executions are terminated
 tool_timeout: 240
 
+# time, in seconds, after which a child Serena that no call has used is stopped, together with its language servers.
+# Applies to `--follow-cwd` mode only.
+follow_cwd_idle_timeout: 3600
+
 # list of tools (and tool markers) to be globally excluded
 excluded_tools: []
 

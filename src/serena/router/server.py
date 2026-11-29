@@ -67,7 +67,12 @@ class RouterMCPFactory(SerenaMCPFactory):
 
             mcp_server._lowlevel_server.add_notification_handler("notifications/roots/list_changed", NotificationParams, on_roots_changed)
             async with (
-                ChildPool(self._child_options, inspector=ProjectInspector(self.agent.serena_config), status_file=status_file) as pool,
+                ChildPool(
+                    self._child_options,
+                    inspector=ProjectInspector(self.agent.serena_config),
+                    idle_timeout=self.agent.serena_config.follow_cwd_idle_timeout,
+                    status_file=status_file,
+                ) as pool,
                 anyio.create_task_group() as eager_starts,
             ):
                 router = Router(pool, working_directories)
