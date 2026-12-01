@@ -12,6 +12,7 @@ import platform
 import re
 import stat
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from overrides import override
@@ -713,7 +714,9 @@ class ALLanguageServer(SolidLanguageServer):
         return super().is_ignored_dirname(dirname) or dirname in al_ignore_dirs
 
     @override
-    def request_full_symbol_tree(self, within_relative_path: str | None = None) -> list[UnifiedSymbolInformation]:
+    def request_full_symbol_tree(
+        self, within_relative_path: str | None = None, include_file: Callable[[str], bool] | None = None
+    ) -> list[UnifiedSymbolInformation]:
         """
         Override to handle AL's requirement of opening files before requesting symbols.
 
@@ -730,7 +733,7 @@ class ALLanguageServer(SolidLanguageServer):
 
         Args:
             within_relative_path: Restrict search to this file or directory path
-            include_body: Whether to include symbol body content
+            include_file: Predicate on a file's repository-relative path selecting the files to scan; all if None
 
         Returns:
             Full symbol tree with all AL symbols from opened files organized by directory
@@ -770,7 +773,8 @@ class ALLanguageServer(SolidLanguageServer):
                     # Use forward slashes for consistent paths
                     try:
                         relative_path = str(file_path.relative_to(self.repository_root_path)).replace("\\", "/")
-                        al_files.append((file_path, relative_path))
+                        if include_file is None or include_file(relative_path):
+                            al_files.append((file_path, relative_path))
                     except ValueError:
                         # File is outside repository root, skip it
                         continue

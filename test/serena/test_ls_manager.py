@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import threading
@@ -6,6 +7,7 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from typing import cast
 
 import psutil
 import pytest
@@ -13,7 +15,10 @@ import pytest
 from serena.config.serena_config import SerenaConfig
 from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, NoLanguageServerForFile
 from serena.ls_resolver import LanguageServerResolver
+from serena.project import Project
+from serena.symbol import LanguageServerSymbolRetriever
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
+from solidlsp.ls_types import SymbolKind
 
 
 class _FakeLanguageServer:
@@ -21,9 +26,10 @@ class _FakeLanguageServer:
     `.start()`/`.is_running()`/`.save_cache()`/`.stop()` on it, never isinstance-checks the object.
     """
 
-    def __init__(self, ls_id: LanguageServerId, spawn_process: bool):
+    def __init__(self, ls_id: LanguageServerId, spawn_process: bool, project_files: list[str] | None = None):
         self.ls_id = ls_id
         self.spawn_process = spawn_process
+        self.project_files = project_files or []
         self.proc: subprocess.Popen | None = None
         self.cache_saves = 0
         self._running = False
@@ -31,6 +37,22 @@ class _FakeLanguageServer:
 
     def is_ignored_path(self, relative_path: str, ignore_unsupported_files: bool = True) -> bool:
         return True
+
+    def request_full_symbol_tree(self, within_relative_path: str | None = None, include_file=None) -> list[dict]:
+        """Returns, for each project file the server's matcher accepts, a file symbol with one function `<stem>_fn`."""
+        file_symbols = []
+        for rel_path in self.project_files:
+            if not self.ls_id.get_source_fn_matcher().is_relevant_filename(rel_path):
+                continue
+            if include_file is not None and not include_file(rel_path):
+                continue
+            stem = os.path.splitext(os.path.basename(rel_path))[0]
+            location = {"relativePath": rel_path, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}
+            function = {"name": f"{stem}_fn", "kind": SymbolKind.Function, "location": location, "children": []}
+            file_symbol = {"name": stem, "kind": SymbolKind.File, "location": location, "children": [function]}
+            function["parent"] = file_symbol
+            file_symbols.append(file_symbol)
+        return file_symbols
 
     def start(self) -> "_FakeLanguageServer":
         if self.spawn_process:
@@ -68,6 +90,7 @@ class _FakeLanguageServerFactory:
         self.start_began = threading.Event()
         self.starts: Counter[LanguageServerId] = Counter()
         self.created: list[_FakeLanguageServer] = []
+        self.project_files: list[str] = []
 
     def create_language_server(self, ls_id: LanguageServerId) -> _FakeLanguageServer:
         self.starts[ls_id] += 1
@@ -76,7 +99,7 @@ class _FakeLanguageServerFactory:
             self.gate.wait(timeout=10)
         if ls_id in self.failing:
             raise RuntimeError(f"simulated: {ls_id.get_key()} cannot start")
-        ls = _FakeLanguageServer(ls_id, self.spawn_process)
+        ls = _FakeLanguageServer(ls_id, self.spawn_process, self.project_files)
         self.created.append(ls)
         return ls
 
@@ -105,12 +128,30 @@ class _FakeProject:
     def __init__(self, files: list[str], ignored: set[str] | None = None) -> None:
         self.files = files
         self._ignored = ignored or set()
+        self.language_server_manager: LanguageServerManager | None = None
 
     def gather_source_files(self) -> list[_FakeSourceFile]:
         return [_FakeSourceFile(f) for f in self.files if f not in self._ignored]
 
     def is_ignored_path(self, path: str) -> bool:
         return path in self._ignored
+
+    def get_language_server_manager_or_raise(self) -> LanguageServerManager:
+        assert self.language_server_manager is not None
+        return self.language_server_manager
+
+
+def _project(
+    factory: _FakeLanguageServerFactory,
+    files: list[str] | None = None,
+    ignored: set[str] | None = None,
+    resolver: LanguageServerResolver | None = None,
+) -> _FakeProject:
+    resolver = resolver or LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig())
+    project = _FakeProject(files if files is not None else ["main.go", "flake.nix", "README.md", "app.py"], ignored)
+    factory.project_files = project.files
+    project.language_server_manager = LanguageServerManager(resolver, factory, project)
+    return project
 
 
 def _manager(
@@ -119,9 +160,7 @@ def _manager(
     ignored: set[str] | None = None,
     resolver: LanguageServerResolver | None = None,
 ) -> LanguageServerManager:
-    resolver = resolver or LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig())
-    project = _FakeProject(files if files is not None else ["main.go", "flake.nix", "README.md", "app.py"], ignored)
-    return LanguageServerManager(resolver, factory, project)
+    return _project(factory, files, ignored, resolver).get_language_server_manager_or_raise()
 
 
 def _call_in_thread(fn) -> threading.Thread:
@@ -270,6 +309,29 @@ def test_a_language_found_by_a_poll_during_a_project_wide_query_is_covered_by_la
     query.join(timeout=5)
 
     assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO, LanguageServerId.NIX}
+
+
+@pytest.mark.parametrize("within_relative_path", [None, "web"])
+def test_a_project_wide_query_takes_a_file_only_from_the_server_it_resolves_to(within_relative_path: str | None) -> None:
+    # the Vue server also accepts .ts files, which resolve to the TypeScript server
+    factory = _FakeLanguageServerFactory()
+    project = _project(factory, files=["web/greeting.ts", "web/App.vue"])
+    retriever = LanguageServerSymbolRetriever(cast(Project, project))
+
+    symbols = retriever.find("greeting_fn", within_relative_path=within_relative_path)
+
+    assert {ls.ls_id for ls in factory.created} == {LanguageServerId.TYPESCRIPT, LanguageServerId.VUE}
+    assert [symbol.relative_path for symbol in symbols] == ["web/greeting.ts"]
+
+
+def test_a_query_within_a_directory_starts_only_the_languages_of_its_files() -> None:
+    factory = _FakeLanguageServerFactory()
+    manager = _manager(factory, files=["cmd/main.go", "flake.nix", "scripts/run.sh"])
+
+    served = {ls.ls_id for ls in manager.iter_project_language_servers("cmd/")}
+
+    assert served == {LanguageServerId.GO}
+    assert set(factory.starts) == {LanguageServerId.GO}
 
 
 def test_a_start_in_progress_when_all_servers_stop_does_not_leave_its_server_running() -> None:

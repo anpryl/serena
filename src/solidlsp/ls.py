@@ -2212,7 +2212,9 @@ class SolidLanguageServer(ABC):
 
         return document_symbols
 
-    def request_full_symbol_tree(self, within_relative_path: str | None = None) -> list[ls_types.UnifiedSymbolInformation]:
+    def request_full_symbol_tree(
+        self, within_relative_path: str | None = None, include_file: Callable[[str], bool] | None = None
+    ) -> list[ls_types.UnifiedSymbolInformation]:
         """
         Will go through all files in the project or within a relative path and build a tree of symbols.
         Note: this may be slow the first time it is called, especially if `within_relative_path` is not used to restrict the search.
@@ -2228,6 +2230,8 @@ class SolidLanguageServer(ABC):
         :param within_relative_path: pass a relative path to only consider symbols within this path.
             If a file is passed, only the symbols within this file will be considered.
             If a directory is passed, all files within this directory will be considered.
+        :param include_file: a predicate on a file's path, relative to the repository root, that selects the files
+            whose symbols are included when traversing directories; all files if None.
         :return: A list of root symbols representing the top-level packages/modules in the project.
         """
 
@@ -2297,6 +2301,8 @@ class SolidLanguageServer(ABC):
                         child["parent"] = package_symbol
 
                 elif contained_dir_or_file_entry.is_file():
+                    if include_file is not None and not include_file(contained_dir_or_file_rel_path):
+                        continue
                     with self._open_file_context(contained_dir_or_file_rel_path, open_in_ls=False) as file_data:
                         document_symbols = self.request_document_symbols(contained_dir_or_file_rel_path, file_data)
 

@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import copy
+import functools
 import json
 import logging
 import os
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from time import perf_counter
@@ -763,11 +764,18 @@ class LanguageServerSymbolRetriever:
             (consistent with get_symbol_overview). This ensures e.g. PHP files are served by the
             PHP language server rather than being rejected by all LSes via is_ignored_path.
             """
-            lang_servers: Iterable[SolidLanguageServer] = [self._ls_manager.get_language_server(within_relative_path)]
+            lang_server = self._ls_manager.get_language_server(within_relative_path)
+            symbol_roots_by_server = [lang_server.request_full_symbol_tree(within_relative_path=within_relative_path)]
         else:
-            lang_servers = self._ls_manager.iter_project_language_servers()
-        for lang_server in lang_servers:
-            symbol_roots = lang_server.request_full_symbol_tree(within_relative_path=within_relative_path)
+            # each server contributes the files resolved to it only, as several servers may accept the same file
+            symbol_roots_by_server = [
+                lang_server.request_full_symbol_tree(
+                    within_relative_path=within_relative_path,
+                    include_file=functools.partial(self._ls_manager.is_served_by, ls_id=lang_server.ls_id),
+                )
+                for lang_server in self._ls_manager.iter_project_language_servers(within_relative_path or None)
+            ]
+        for symbol_roots in symbol_roots_by_server:
             for root in symbol_roots:
                 symbols.extend(
                     LanguageServerSymbol(root).find(

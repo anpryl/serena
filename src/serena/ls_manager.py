@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import logging
+import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
@@ -302,35 +303,49 @@ class LanguageServerManager:
                 future = self._start(ls_id, replaced=self._running.pop(ls_id, None))
         return future.result()
 
-    def _get_project_languages(self) -> list[LanguageServerIdLike]:
+    def _get_project_languages(self, within_relative_path: str | None = None) -> list[LanguageServerIdLike]:
         """
-        :return: the languages that serve a source file found by the last poll, computed once per generation of the
-            source files
+        :param within_relative_path: a directory, relative to the project root, to which to restrict the languages; the
+            whole project if None
+        :return: the languages that serve a source file found by the last poll; for the whole project, computed once
+            per generation of the source files
         """
         snapshot = self._file_change_notifier.get_source_file_snapshot()
+
+        # the languages of a directory
+        directory = os.path.normpath(within_relative_path) if within_relative_path else os.curdir
+        if directory != os.curdir:
+            prefix = directory + os.sep
+            return self._resolve_languages([p for p in snapshot.relative_paths if p.startswith(prefix)])
+
+        # the languages of the whole project
         with self._lock:
             cached = self._project_languages
         if cached is not None and cached.source_file_generation == snapshot.generation:
             return cached.ls_ids
-
-        ls_ids = {ls_id for rel_path in snapshot.relative_paths if (ls_id := self._resolver.resolve(rel_path)) is not None}
-        languages = self._ProjectLanguages(snapshot.generation, sorted(ls_ids, key=lambda ls_id: ls_id.get_key()))
-
+        languages = self._ProjectLanguages(snapshot.generation, self._resolve_languages(snapshot.relative_paths))
         # a computation from an older snapshot must not replace one from a newer snapshot
         with self._lock:
             if self._project_languages is None or self._project_languages.source_file_generation < languages.source_file_generation:
                 self._project_languages = languages
         return languages.ls_ids
 
-    def iter_project_language_servers(self) -> Iterator[SolidLanguageServer]:
+    def _resolve_languages(self, relative_paths: Iterable[str]) -> list[LanguageServerIdLike]:
+        ls_ids = {ls_id for rel_path in relative_paths if (ls_id := self._resolver.resolve(rel_path)) is not None}
+        return sorted(ls_ids, key=lambda ls_id: ls_id.get_key())
+
+    def iter_project_language_servers(self, within_relative_path: str | None = None) -> Iterator[SolidLanguageServer]:
         """
-        Iterates over the language servers of all languages that serve a file of the project, starting the ones that are
-        not running (concurrently). A language whose server fails to start is skipped with a logged warning.
-        The file system is polled first, such that files created since the last poll count.
+        Iterates over the language servers of all languages that serve a file of the project, or of a directory in it,
+        starting the ones that are not running (concurrently). A language whose server fails to start is skipped with a
+        logged warning. The file system is polled first, such that files created since the last poll count.
+
+        :param within_relative_path: a directory, relative to the project root, whose files determine the languages;
+            the whole project if None
         """
         self.sync_file_system_changes()
         starts: list[Future[SolidLanguageServer]] = []
-        for ls_id in self._get_project_languages():
+        for ls_id in self._get_project_languages(within_relative_path):
             try:
                 starts.append(self._request_start(ls_id))
             except LanguageServerStartFailed as e:
@@ -342,6 +357,14 @@ class LanguageServerManager:
                 log.warning(f"Skipping language {e.ls_id.get_key()} in a project-wide query: {e}")
                 continue
             yield ls
+
+    def is_served_by(self, relative_path: str, ls_id: LanguageServerIdLike) -> bool:
+        """
+        :param relative_path: the path of a file, relative to the project root
+        :param ls_id: a language server
+        :return: whether the file's name resolves to the given language server; the language server is not started
+        """
+        return self._resolver.resolve(relative_path) == ls_id
 
     def iter_running_language_servers(self) -> Iterator[SolidLanguageServer]:
         """
