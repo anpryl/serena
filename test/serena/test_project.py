@@ -435,3 +435,27 @@ class TestMergeLsSpecificSettings:
 
         assert "cpp" in caplog.text
         assert "ls_extra_args" in caplog.text
+
+
+class TestConfiguredSourceFileExtensions:
+    """Extensions in a language server's `file_filter` make files source files before any server starts."""
+
+    @staticmethod
+    def _source_files(tmp_path: Path, trusted: bool) -> list[str]:
+        (tmp_path / "views.module").write_text("<?php\n")
+        serena_config = SerenaConfig(trusted_project_path_patterns=["**"]).with_headless_mode_overrides()
+        if not trusted:
+            serena_config.set_untrusted()
+        project_config = ProjectConfig(
+            project_name="test_project",
+            ignore_all_files_in_gitignore=False,
+            ls_specific_settings={"php": {"file_filter": [".module"]}},
+        )
+        project = Project(project_root=str(tmp_path), project_config=project_config, serena_config=serena_config)
+        return [source_file.rel_path for source_file in project.gather_source_files()]
+
+    def test_a_trusted_projects_configured_extension_makes_a_source_file(self, tmp_path: Path) -> None:
+        assert self._source_files(tmp_path, trusted=True) == ["views.module"]
+
+    def test_an_untrusted_projects_configured_extension_is_ignored(self, tmp_path: Path) -> None:
+        assert self._source_files(tmp_path, trusted=False) == []

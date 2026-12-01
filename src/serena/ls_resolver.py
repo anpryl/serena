@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from solidlsp.ls_config import LanguageServerIdLike, LanguageServerRegistry
 
@@ -15,43 +15,63 @@ log = logging.getLogger(__name__)
 class LanguageServerResolver:
     """
     Maps a file to the language server that serves it, from the file's name, the source file matchers of the
-    registered language servers and their priorities only.
+    registered language servers, the file extensions configured for them and their priorities only.
 
     The candidates are the registered language servers with a positive priority. A file is served by the candidate
-    with the highest priority whose matcher accepts the file's name; candidates of equal priority are ordered as in
-    the registry.
+    with the highest priority that accepts the file's name; candidates of equal priority are ordered as in the registry.
     """
 
-    def __init__(self, registry: LanguageServerRegistry, serena_config: "SerenaConfig") -> None:
+    _FILE_FILTER_SETTING = "file_filter"
+    """
+    the key of the language-server-specific setting that lists further file extensions of a language server's sources
+    """
+
+    def __init__(
+        self, registry: LanguageServerRegistry, serena_config: "SerenaConfig", ls_specific_settings: dict[str, Any] | None = None
+    ) -> None:
         """
         :param registry: the registry whose language servers are the candidates
         :param serena_config: the configuration that determines the candidates' priorities
+        :param ls_specific_settings: the language-server-specific settings that apply, by language server key; the
+            extensions in a language server's `file_filter` setting are accepted in addition to its matcher's
         """
         priorities = {ls_id: serena_config.get_ls_priority(ls_id) for ls_id in registry.iter_registered_ls_ids()}
         self._priorities = {ls_id: priority for ls_id, priority in priorities.items() if priority > 0}
         self._candidates = sorted(self._priorities, key=lambda ls_id: -self._priorities[ls_id])
+        self._configured_extensions = self._read_configured_extensions(self._candidates, ls_specific_settings or {})
         self._candidates_by_suffix: dict[str, list[LanguageServerIdLike]] | None = None
         self._reported_ties: set[tuple[str, str]] = set()
+
+    @classmethod
+    def _read_configured_extensions(
+        cls, candidates: list[LanguageServerIdLike], ls_specific_settings: dict[str, Any]
+    ) -> dict[LanguageServerIdLike, tuple[str, ...]]:
+        result: dict[LanguageServerIdLike, tuple[str, ...]] = {}
+        for ls_id in candidates:
+            extensions = (ls_specific_settings.get(ls_id.get_key()) or {}).get(cls._FILE_FILTER_SETTING) or []
+            if extensions:
+                result[ls_id] = tuple(extensions)
+        return result
 
     @staticmethod
     def _suffix(name: str) -> str:
         return name.rsplit(".", 1)[-1].lower()
+
+    def _get_extensions(self, ls_id: LanguageServerIdLike) -> list[str]:
+        return [*ls_id.get_source_fn_matcher().file_extensions, *self._configured_extensions.get(ls_id, ())]
+
+    def _accepts(self, ls_id: LanguageServerIdLike, name: str) -> bool:
+        return ls_id.get_source_fn_matcher().is_relevant_filename(name) or name.endswith(self._configured_extensions.get(ls_id, ()))
 
     def _get_candidates_by_suffix(self) -> dict[str, list[LanguageServerIdLike]]:
         index = self._candidates_by_suffix
         if index is None:
             index = {}
             for ls_id in self._candidates:
-                for suffix in sorted({self._suffix(ext) for ext in ls_id.get_source_fn_matcher().file_extensions}):
+                for suffix in sorted({self._suffix(ext) for ext in self._get_extensions(ls_id)}):
                     index.setdefault(suffix, []).append(ls_id)
             self._candidates_by_suffix = index
         return index
-
-    def refresh(self) -> None:
-        """
-        Re-reads the file extensions of the candidates' matchers, which a language server may extend when it is created.
-        """
-        self._candidates_by_suffix = None
 
     def resolve(self, relative_path: str) -> LanguageServerIdLike | None:
         """
@@ -60,7 +80,7 @@ class LanguageServerResolver:
         """
         name = os.path.basename(relative_path)
         candidates = self._get_candidates_by_suffix().get(self._suffix(name), [])
-        matches = (ls_id for ls_id in candidates if ls_id.get_source_fn_matcher().is_relevant_filename(name))
+        matches = (ls_id for ls_id in candidates if self._accepts(ls_id, name))
         chosen = next(matches, None)
         if chosen is not None:
             runner_up = next(matches, None)
@@ -86,4 +106,4 @@ class LanguageServerResolver:
         """
         :return: the sorted file extensions that some candidate accepts
         """
-        return sorted({ext for ls_id in self._candidates for ext in ls_id.get_source_fn_matcher().file_extensions})
+        return sorted({ext for ls_id in self._candidates for ext in self._get_extensions(ls_id)})

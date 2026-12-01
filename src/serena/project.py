@@ -61,6 +61,25 @@ def merge_ls_specific_settings(global_settings: dict, project_settings: dict) ->
     return merged_settings
 
 
+def get_effective_ls_specific_settings(serena_config: SerenaConfig, project_config: ProjectConfig, project_root: str | Path) -> dict:
+    """
+    :param serena_config: the global Serena configuration
+    :param project_config: the project's configuration
+    :param project_root: the project's root folder
+    :return: the language-server-specific settings that apply to the project: the global ones, merged with the
+        project's (see :func:`merge_ls_specific_settings`) if the project is trusted
+    """
+    if not project_config.ls_specific_settings:
+        return dict(serena_config.ls_specific_settings)
+    if not serena_config.is_trusted_project_path(project_root):
+        log.warning(
+            f"Project path {project_root} is not trusted, ignoring LS-specific settings from project configuration. "
+            "To trust the project, modify the trusted path patterns in the global configuration."
+        )
+        return dict(serena_config.ls_specific_settings)
+    return merge_ls_specific_settings(serena_config.ls_specific_settings, project_config.ls_specific_settings)
+
+
 class Project(ToStringMixin):
     def __init__(
         self,
@@ -172,13 +191,20 @@ class Project(ToStringMixin):
     def project_name(self) -> str:
         return self.project_config.project_name
 
+    def _get_ls_specific_settings(self) -> dict:
+        """
+        :return: the language-server-specific settings that apply to the project (see
+            :func:`get_effective_ls_specific_settings`)
+        """
+        return get_effective_ls_specific_settings(self.serena_config, self.project_config, self.project_root)
+
     @cached_property
     def language_server_resolver(self) -> LanguageServerResolver:
         """
         The resolver that chooses the language server for a file of the project, with the priorities that the global
         configuration has when it is first used
         """
-        return LanguageServerResolver(LanguageServerRegistry.get_instance(), self.serena_config)
+        return LanguageServerResolver(LanguageServerRegistry.get_instance(), self.serena_config, self._get_ls_specific_settings())
 
     @property
     def language_backend(self) -> LanguageBackend:
@@ -702,17 +728,6 @@ class Project(ToStringMixin):
             log.info(f"Creating language server manager for {self.project_root}")
             self._language_server_manager_init_error = None
             is_trusted = self.is_trusted()
-            ls_specific_settings = dict(self.serena_config.ls_specific_settings)
-            if self.project_config.ls_specific_settings:
-                if is_trusted:
-                    ls_specific_settings = merge_ls_specific_settings(
-                        self.serena_config.ls_specific_settings, self.project_config.ls_specific_settings
-                    )
-                else:
-                    log.warning(
-                        f"Project path {self.project_root} is not trusted, ignoring LS-specific settings from project configuration. "
-                        "To trust the project, modify the trusted path patterns in the global configuration."
-                    )
             factory = LanguageServerFactory(
                 project_root=self.project_root,
                 project_config=self.project_config,
@@ -720,7 +735,7 @@ class Project(ToStringMixin):
                 encoding=self.project_config.encoding,
                 ignored_patterns=self._ignored_patterns,
                 ls_timeout=ls_timeout,
-                ls_specific_settings=ls_specific_settings,
+                ls_specific_settings=self._get_ls_specific_settings(),
                 trace_lsp_communication=self.serena_config.trace_lsp_communication,
                 is_project_trusted=is_trusted,
             )

@@ -23,8 +23,10 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp_types import CallToolResult, ErrorData, ListRootsResult, Root
 
+from serena.config.serena_config import SerenaConfig
 from serena.router.call_target import CallTarget
 from serena.router.child_pool import ChildOptions, ChildPool
+from serena.router.project_facts import CodeFileList, ProjectInspector
 from serena.router.router import Router
 from serena.router.status_file import StatusFile
 from serena.router.working_directories import WorkingDirectories
@@ -722,6 +724,18 @@ class TestCodeFileList:
         listing = tmp_path.resolve() / "serena_home" / "follow_cwd" / f"{digest}.code-files"
 
         assert ".py" in listing.read_text().splitlines()
+
+
+    def test_extensions_configured_for_a_language_server_are_listed(self, tmp_path: Path) -> None:
+        root = (tmp_path / "project").resolve()
+        (root / ".serena").mkdir(parents=True)
+        (root / ".serena" / "project.yml").write_text("project_name: p\nls_specific_settings:\n  php:\n    file_filter: ['.module']\n")
+        serena_config = SerenaConfig(trusted_project_path_patterns=["**"]).with_headless_mode_overrides()
+        code_files = CodeFileList(tmp_path / "serena_home")
+
+        ProjectInspector(serena_config, code_files).inspect(root)
+
+        assert ".module" in code_files.path_of(root).read_text().splitlines()
 
 
 class FakeClock:

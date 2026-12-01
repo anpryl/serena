@@ -247,9 +247,6 @@ class LanguageServerManager:
                 future.set_exception(LanguageServerStartFailed(ls_id, e, self._RETRY_DELAY))
                 return
 
-            # a created server may have extended the file extensions of its language
-            self._resolver.refresh()
-
             with self._lock:
                 del self._starting[ls_id]
                 is_stopped = self._is_stopped

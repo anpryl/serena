@@ -5,8 +5,8 @@ from serena.ls_resolver import LanguageServerResolver
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
 
 
-def _resolver(ls_priorities: dict[str, int] | None = None) -> LanguageServerResolver:
-    return LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig(ls_priorities=ls_priorities))
+def _resolver(ls_priorities: dict[str, int] | None = None, ls_specific_settings: dict | None = None) -> LanguageServerResolver:
+    return LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig(ls_priorities=ls_priorities), ls_specific_settings)
 
 
 @pytest.mark.parametrize(
@@ -58,3 +58,11 @@ def test_code_extensions_cover_the_files_that_resolve() -> None:
 
     assert {".py", ".go", ".nix", ".sh", ".ts", ".vue"} <= set(extensions)
     assert ".md" not in extensions
+
+
+def test_extensions_configured_in_a_servers_file_filter_resolve_to_it_before_it_starts() -> None:
+    resolver = _resolver(ls_specific_settings={"perl": {"file_filter": [".cgi"]}, "php": {"file_filter": [".module"]}})
+
+    assert resolver.resolve("bin/run.cgi") == LanguageServerId.PERL
+    assert resolver.resolve("modules/views.module") == LanguageServerId.PHP
+    assert {".cgi", ".module"} <= set(resolver.code_extensions())
