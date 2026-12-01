@@ -5,6 +5,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import cast
@@ -12,11 +13,11 @@ from typing import cast
 import psutil
 import pytest
 
-from serena.config.serena_config import SerenaConfig
+from serena.config.serena_config import ProjectConfig, SerenaConfig
 from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, NoLanguageServerForFile
 from serena.ls_resolver import LanguageServerResolver
 from serena.project import Project
-from serena.symbol import LanguageServerSymbolRetriever
+from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
 from solidlsp.ls_types import SymbolKind
 
@@ -53,6 +54,13 @@ class _FakeLanguageServer:
             function["parent"] = file_symbol
             file_symbols.append(file_symbol)
         return file_symbols
+
+    @contextmanager
+    def open_file(self, relative_path: str) -> Iterator[None]:
+        yield None
+
+    def request_hover(self, relative_file_path: str, line: int, column: int, file_buffer: object = None) -> dict:
+        return {"contents": f"{self.ls_id.get_key()} info on {relative_file_path}"}
 
     def start(self) -> "_FakeLanguageServer":
         if self.spawn_process:
@@ -128,6 +136,8 @@ class _FakeProject:
     def __init__(self, files: list[str], ignored: set[str] | None = None) -> None:
         self.files = files
         self._ignored = ignored or set()
+        self.serena_config = SerenaConfig()
+        self.project_config = ProjectConfig(project_name="fake-project")
         self.language_server_manager: LanguageServerManager | None = None
 
     def gather_source_files(self) -> list[_FakeSourceFile]:
@@ -352,6 +362,45 @@ def test_a_query_within_a_directory_starts_only_the_languages_of_its_files() -> 
     served = {ls.ls_id for ls in manager.get_project_language_servers("cmd/").servers}
 
     assert served == {LanguageServerId.GO}
+    assert set(factory.starts) == {LanguageServerId.GO}
+
+
+def _symbol_in(relative_path: str) -> LanguageServerSymbol:
+    position = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+    return LanguageServerSymbol(
+        {
+            "name": "fn",
+            "kind": SymbolKind.Function,
+            "location": {"relativePath": relative_path, "range": position},
+            "selectionRange": position,
+            "children": [],
+        }  # type: ignore[typeddict-item]
+    )
+
+
+def test_info_on_results_comes_from_the_server_that_returned_them() -> None:
+    factory = _FakeLanguageServerFactory()
+    project = _project(factory, files=["web/greeting.ts", "web/App.vue", "README.md"])
+    retriever = LanguageServerSymbolRetriever(cast(Project, project))
+    vue_server = retriever.get_language_server("web/App.vue")
+    results = [_symbol_in("web/greeting.ts"), _symbol_in("vendor/README.md")]
+
+    info = retriever.request_info_for_symbol_batch(results, vue_server)
+
+    assert list(info.values()) == ["vue info on web/greeting.ts", "vue info on vendor/README.md"]
+    assert set(factory.starts) == {LanguageServerId.VUE}
+
+
+def test_info_on_results_whose_files_have_no_running_server_is_left_out_without_failing() -> None:
+    factory = _FakeLanguageServerFactory()
+    project = _project(factory, files=["main.go", "web/greeting.ts", "README.md"])
+    retriever = LanguageServerSymbolRetriever(cast(Project, project))
+    retriever.get_language_server("main.go")
+    results = [_symbol_in("main.go"), _symbol_in("web/greeting.ts"), _symbol_in("README.md")]
+
+    info = retriever.request_info_for_symbol_batch(results)
+
+    assert list(info.values()) == ["go info on main.go", None, None]
     assert set(factory.starts) == {LanguageServerId.GO}
 
 

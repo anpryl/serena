@@ -32,6 +32,7 @@ from serena.tools import (
 )
 from serena.util.path_renderer import PathRenderer
 from serena.util.text_utils import TextOutputUtils, find_text_coordinates
+from solidlsp import SolidLanguageServer
 from solidlsp.lsp_protocol_handler.lsp_types import SymbolKind
 
 from ..facade import SUCCESS_RESULT, FacadeApi, ReferencedType, facade_method
@@ -358,14 +359,19 @@ class LspApi(FacadeApi):
 
     @staticmethod
     def _request_info(
-        symbol_retriever: LanguageServerSymbolRetriever, symbols: list[LanguageServerSymbol], output_params: SymbolOutputParams
+        symbol_retriever: LanguageServerSymbolRetriever,
+        symbols: list[LanguageServerSymbol],
+        output_params: SymbolOutputParams,
+        language_server: SolidLanguageServer | None = None,
     ) -> dict[LanguageServerSymbol, str]:
         """
+        :param language_server: the language server that returned the symbols; if None, each symbol's info comes from
+            the running language server that serves its file
         :return: additional (hover-like) info per symbol, if the output parameters request it (and not the body, which
             supersedes it); requested eagerly, such that results are self-contained
         """
         if output_params.include_info and not output_params.include_body:
-            return {s: info for s, info in symbol_retriever.request_info_for_symbol_batch(symbols).items() if info}
+            return {s: info for s, info in symbol_retriever.request_info_for_symbol_batch(symbols, language_server).items() if info}
         return {}
 
     def _retrieve_content_around_reference(self, reference: ReferenceInLanguageServerSymbol) -> str:
@@ -615,7 +621,8 @@ class LspApi(FacadeApi):
         )
         output_params = SymbolOutputParams(kind=True, relative_path=True, body_location=True, include_info=include_info)
         renderer = LspSymbolCollectionRenderer(self._agent, max_answer_chars, output_params)
-        return LspSymbolCollection(symbols, renderer, self._request_info(symbol_retriever, symbols, output_params))
+        lang_server = symbol_retriever.get_language_server(relative_path)
+        return LspSymbolCollection(symbols, renderer, self._request_info(symbol_retriever, symbols, output_params, lang_server))
 
     @facade_method(uses_project_server=True, corresponding_tool=FindDeclarationTool)
     def find_declaration(
@@ -671,7 +678,8 @@ class LspApi(FacadeApi):
             kind=True, relative_path=True, body_location=True, include_body=include_body, include_info=include_info
         )
         collection_renderer = LspSymbolCollectionRenderer(self._agent, -1, output_params)
-        info = self._request_info(symbol_retriever, [defining_symbol], output_params).get(defining_symbol)
+        lang_server = symbol_retriever.get_language_server(relative_path)
+        info = self._request_info(symbol_retriever, [defining_symbol], output_params, lang_server).get(defining_symbol)
         return LspSymbol(defining_symbol, LspSymbolRenderer(self._agent, -1, collection_renderer), info)
 
     @facade_method(uses_project_server=True, corresponding_tool=GetDiagnosticsForFileTool)

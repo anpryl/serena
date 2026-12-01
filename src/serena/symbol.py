@@ -614,13 +614,22 @@ class LanguageServerSymbolRetriever:
         self._ls_manager: LanguageServerManager = project.get_language_server_manager_or_raise()
         self.project = project
 
-    def _request_info(self, relative_file_path: str, line: int, column: int, file_buffer: LSPFileBuffer | None = None) -> str | None:
+    def _request_info(
+        self,
+        relative_file_path: str,
+        line: int,
+        column: int,
+        file_buffer: LSPFileBuffer | None = None,
+        lang_server: SolidLanguageServer | None = None,
+    ) -> str | None:
         """Retrieves information (in a sanitized format) about the symbol at the desired location,
         typically containing the docstring and signature.
 
         Returns None if no information is available.
+
+        :param lang_server: the language server to ask; if None, the one that serves the file
         """
-        lang_server = self.get_language_server(relative_file_path)
+        lang_server = lang_server or self.get_language_server(relative_file_path)
         hover_info = lang_server.request_hover(relative_file_path=relative_file_path, line=line, column=column, file_buffer=file_buffer)
         if hover_info is None:
             return None
@@ -650,7 +659,7 @@ class LanguageServerSymbolRetriever:
     def request_info_for_symbol(self, symbol: LanguageServerSymbol) -> str | None:
         if None in [symbol.relative_path, symbol.line, symbol.column]:
             return None
-        return self._request_info(relative_file_path=symbol.relative_path, line=symbol.line, column=symbol.column)  # type: ignore[arg-type]
+        return self._request_info(relative_file_path=symbol.relative_path, line=symbol.line, column=symbol.column)  # type: ignore[arg-type]  # type: ignore[arg-type]  # type: ignore[arg-type]
 
     def _get_symbol_info_budget(self) -> float:
         symbol_info_budget = self.project.serena_config.symbol_info_budget
@@ -662,6 +671,7 @@ class LanguageServerSymbolRetriever:
     def request_info_for_symbol_batch(
         self,
         symbols: list[LanguageServerSymbol],
+        language_server: SolidLanguageServer | None = None,
     ) -> dict[LanguageServerSymbol, str | None]:
         """Retrieves information for multiple symbols while staying within a time budget.
 
@@ -676,6 +686,9 @@ class LanguageServerSymbolRetriever:
         requests. If exceeded, remaining symbols get info=None (partial results).
 
         :param symbols: list of symbols to get info for
+        :param language_server: the language server that returned the symbols, which is asked for their info; if None,
+            each symbol's info comes from the running language server that serves its file, and a symbol whose file has
+            none gets no info
         :return: a dict mapping each processable symbol to its info (or None if unavailable). Symbols with missing location attributes (relative_path/line/column is None) are skipped and omitted from the result.
         """
         if not symbols:
@@ -711,7 +724,11 @@ class LanguageServerSymbolRetriever:
             t0_file = perf_counter() if debug_enabled else 0.0
             file_hover_lookups = 0
 
-            ls = self.get_language_server(file_path)
+            ls = language_server or self.get_running_language_server(file_path)
+            if ls is None:
+                log.debug("No running language server serves %s; its symbols get no info", file_path)
+                info_by_symbol.update((sym, None) for sym in file_symbols)
+                continue
             with ls.open_file(file_path) as file_buffer:
                 for sym in file_symbols:
                     # Check budget before starting a new hover request
@@ -727,7 +744,7 @@ class LanguageServerSymbolRetriever:
                         column = sym.column
                         assert line is not None and column is not None  # for mypy, we filtered invalid symbols above
                         t0_hover = perf_counter()
-                        info = self._request_info(file_path, line, column, file_buffer=file_buffer)
+                        info = self._request_info(file_path, line, column, file_buffer=file_buffer, lang_server=ls)
                         hover_spent_seconds += perf_counter() - t0_hover
                         file_hover_lookups += 1
                         total_hover_lookups += 1
@@ -843,10 +860,17 @@ class LanguageServerSymbolRetriever:
                 "They are: \n" + json.dumps([s.to_dict(kind=True, relative_path=include_rel_path) for s in symbol_candidates], indent=2)
             )
 
-    def find_by_location(self, location: LanguageServerSymbolLocation) -> LanguageServerSymbol | None:
+    def find_by_location(
+        self, location: LanguageServerSymbolLocation, language_server: SolidLanguageServer | None = None
+    ) -> LanguageServerSymbol | None:
+        """
+        :param location: the location of a symbol
+        :param language_server: the language server to ask; if None, the one that serves the location's file
+        :return: the symbol at the location, or None if there is none
+        """
         if location.relative_path is None:
             return None
-        lang_server = self.get_language_server(location.relative_path)
+        lang_server = language_server or self.get_language_server(location.relative_path)
         document_symbols = lang_server.request_document_symbols(location.relative_path)
         for symbol_dict in document_symbols.iter_symbols():
             symbol = LanguageServerSymbol(symbol_dict)
@@ -1023,6 +1047,7 @@ class LanguageServerSymbolRetriever:
         start_line: int = 0,
         end_line: int = -1,
         min_severity: int = 4,
+        language_server: SolidLanguageServer | None = None,
     ) -> list[ls_types.Diagnostic]:
         """
         Get diagnostics for a file, optionally restricted to a line range and minimum severity.
@@ -1031,9 +1056,10 @@ class LanguageServerSymbolRetriever:
         :param start_line: the first 0-based line to include.
         :param end_line: the last 0-based line to include. `-1` means until end of file.
         :param min_severity: minimum LSP severity to include, where 1=Error, 2=Warning, 3=Information, 4=Hint.
+        :param language_server: the language server to ask; if None, the one that serves the file.
         :return: the diagnostics matching the requested constraints.
         """
-        lang_server = self.get_language_server(relative_file_path)
+        lang_server = language_server or self.get_language_server(relative_file_path)
         return lang_server.request_text_document_diagnostics(
             relative_file_path=relative_file_path,
             start_line=start_line,
@@ -1055,7 +1081,9 @@ class LanguageServerSymbolRetriever:
             current_symbol = parent_symbol
         return current_symbol
 
-    def find_diagnostic_owner_symbol(self, relative_file_path: str, line: int, column: int) -> LanguageServerSymbol | None:
+    def find_diagnostic_owner_symbol(
+        self, relative_file_path: str, line: int, column: int, language_server: SolidLanguageServer | None = None
+    ) -> LanguageServerSymbol | None:
         """
         Find the symbol that should own a diagnostic at the given position.
 
@@ -1066,9 +1094,10 @@ class LanguageServerSymbolRetriever:
         :param relative_file_path: the relative path to the file containing the diagnostic.
         :param line: the 0-based line of the diagnostic.
         :param column: the 0-based column of the diagnostic.
+        :param language_server: the language server to ask; if None, the one that serves the file.
         :return: the owning symbol, or None if no symbol could be resolved.
         """
-        lang_server = self.get_language_server(relative_file_path)
+        lang_server = language_server or self.get_language_server(relative_file_path)
         symbol_dict = lang_server.request_symbol_at_location(
             relative_file_path=relative_file_path,
             line=line,
@@ -1078,7 +1107,9 @@ class LanguageServerSymbolRetriever:
             return None
         return self._normalize_symbol_for_diagnostics(LanguageServerSymbol(symbol_dict))
 
-    def _get_diagnostics_for_symbol(self, symbol: LanguageServerSymbol, min_severity: int) -> list[ls_types.Diagnostic]:
+    def _get_diagnostics_for_symbol(
+        self, symbol: LanguageServerSymbol, min_severity: int, language_server: SolidLanguageServer
+    ) -> list[ls_types.Diagnostic]:
         relative_path = symbol.relative_path
         if relative_path is None:
             return []
@@ -1096,6 +1127,7 @@ class LanguageServerSymbolRetriever:
             start_line=start_line,
             end_line=end_line,
             min_severity=min_severity,
+            language_server=language_server,
         )
 
     def get_symbol_diagnostics(
@@ -1137,13 +1169,15 @@ class LanguageServerSymbolRetriever:
         """
         if not symbol_location.has_position_in_file():
             raise ValueError("Symbol location does not contain a valid position in a file")
+        assert symbol_location.relative_path is not None
+        assert symbol_location.line is not None
+        assert symbol_location.column is not None
 
-        symbol = self.find_by_location(symbol_location)
+        # the symbol's language server, which also answers for the locations of its references
+        lang_server = self.get_language_server(symbol_location.relative_path)
+
+        symbol = self.find_by_location(symbol_location, lang_server)
         if symbol is None:
-            assert symbol_location.relative_path is not None
-            assert symbol_location.line is not None
-            assert symbol_location.column is not None
-            lang_server = self.get_language_server(symbol_location.relative_path)
             symbol_dict = lang_server.request_symbol_at_location(
                 relative_file_path=symbol_location.relative_path,
                 line=symbol_location.line,
@@ -1170,6 +1204,7 @@ class LanguageServerSymbolRetriever:
                         relative_file_path=reference_relative_path,
                         line=reference.line,
                         column=reference.character,
+                        language_server=lang_server,
                     )
                 if normalized_reference_symbol is None:
                     normalized_reference_symbol = self._normalize_symbol_for_diagnostics(reference.symbol)
@@ -1177,7 +1212,7 @@ class LanguageServerSymbolRetriever:
 
         result: dict[LanguageServerSymbol, list[ls_types.Diagnostic]] = {}
         for current_symbol in symbols_to_check.values():
-            diagnostics = self._get_diagnostics_for_symbol(current_symbol, min_severity=min_severity)
+            diagnostics = self._get_diagnostics_for_symbol(current_symbol, min_severity=min_severity, language_server=lang_server)
             if diagnostics:
                 result[current_symbol] = diagnostics
         return result
