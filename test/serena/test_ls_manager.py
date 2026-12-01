@@ -1,3 +1,4 @@
+import concurrent.futures
 import os
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, 
 from serena.ls_resolver import LanguageServerResolver
 from serena.project import Project
 from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
+from serena.task_executor import TaskExecutor
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
 from solidlsp.ls_types import SymbolKind
 
@@ -228,6 +230,21 @@ def test_callers_during_a_start_share_it_and_later_callers_reuse_it() -> None:
     later = manager.get_language_server("main.go")
 
     assert served == [later, later]
+    assert factory.starts == {LanguageServerId.GO: 1}
+
+
+def test_a_start_outlives_a_tool_call_that_timed_out_and_the_next_call_reuses_it() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.gate = threading.Event()
+    manager = _manager(factory)
+    executor = TaskExecutor("test")
+    with pytest.raises(concurrent.futures.TimeoutError):
+        executor.execute_task(lambda: manager.get_language_server("main.go"), timeout=0.2)
+
+    factory.gate.set()
+    later = executor.execute_task(lambda: manager.get_language_server("main.go"), timeout=5)
+
+    assert later.is_running()
     assert factory.starts == {LanguageServerId.GO: 1}
 
 
