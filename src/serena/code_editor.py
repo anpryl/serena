@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Reversible
 from contextlib import contextmanager
 from types import TracebackType
-from typing import Any, Generic, Self, TypeVar
+from typing import Any, Generic, Self, TypeVar, cast
 
 from serena.jetbrains.jetbrains_plugin_client import JetBrainsPluginClient, ServerNotFoundError
 from serena.outcome_reports import RenameOutcome
@@ -414,6 +414,7 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
 
         def apply(self) -> None:
             with self._code_editor.edited_file_context(self._relative_path) as edited_file:
+                edited_file = cast(LanguageServerCodeEditor.EditedFile, edited_file)
                 edited_file.apply_text_edits(self._text_edits)
 
     class EditOperationRenameFile(EditOperation):
