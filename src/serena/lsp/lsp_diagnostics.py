@@ -64,9 +64,9 @@ class PublishedDiagnosticsSnapshot:
         warning_identities_by_before_path: dict[str, set[DiagnosticIdentity]] = {}
 
         for edited_file_path in edited_file_paths:
-            try:
-                language_server = symbol_retriever.get_language_server(edited_file_path.after_relative_path)
-            except Exception:
+            # an edit never starts a language server: only a running one reports diagnostics
+            language_server = symbol_retriever.get_running_language_server(edited_file_path.after_relative_path)
+            if language_server is None:
                 continue
 
             generation_by_after_path[edited_file_path.after_relative_path] = language_server.get_published_diagnostics_generation(
@@ -160,9 +160,8 @@ class DiagnosticsDiff:
         grouped_diagnostics = GroupedDiagnostics()
 
         for edited_file_path in edited_files:
-            try:
-                language_server = symbol_retriever.get_language_server(edited_file_path.after_relative_path)
-            except:
+            language_server = symbol_retriever.get_running_language_server(edited_file_path.after_relative_path)
+            if language_server is None:
                 continue
 
             published_diagnostics = language_server.request_published_text_document_diagnostics(
@@ -199,6 +198,7 @@ class DiagnosticsDiff:
                     relative_file_path=edited_file_path.after_relative_path,
                     line=diagnostic_start["line"],
                     column=diagnostic_start["character"],
+                    language_server=language_server,
                 )
                 name_path = owner_symbol.get_name_path() if owner_symbol is not None else "<file>"
                 grouped_diagnostics.add(edited_file_path.after_relative_path, name_path, diagnostic)
