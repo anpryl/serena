@@ -545,7 +545,10 @@ class LspApi(FacadeApi):
         n_matches = len(symbols)
         if 0 < max_matches < n_matches:
             raise ValueError(
-                f"Matched {n_matches}>{max_matches=} symbols.\n" + TextOutputUtils.to_json(symbol_collection.relative_path_to_name_paths_())
+                symbols.append_skipped_languages(
+                    f"Matched {n_matches}>{max_matches=} symbols.\n"
+                    + TextOutputUtils.to_json(symbol_collection.relative_path_to_name_paths_())
+                )
             )
 
         return symbol_collection

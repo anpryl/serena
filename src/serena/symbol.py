@@ -646,6 +646,14 @@ class FoundSymbols(list[LanguageServerSymbol]):
         lines.extend(f"- {skipped.describe()}" for skipped in self.skipped_languages)
         return "\n".join(lines)
 
+    def append_skipped_languages(self, statement: str) -> str:
+        """
+        :param statement: a statement about the search, such as an error
+        :return: the statement, followed by the description of the languages that were not searched, if any
+        """
+        skipped_languages = self.describe_skipped_languages()
+        return statement if skipped_languages is None else f"{statement}\n{skipped_languages}"
+
 
 class LanguageServerSymbolRetriever:
     def __init__(self, project: Project) -> None:
@@ -892,8 +900,7 @@ class LanguageServerSymbolRetriever:
         if len(symbol_candidates) == 1:
             return symbol_candidates[0]
         elif len(symbol_candidates) == 0:
-            skipped_languages = symbol_candidates.describe_skipped_languages()
-            raise ValueError(f"No symbol matching '{name_path_pattern}' found" + (f".\n{skipped_languages}" if skipped_languages else ""))
+            raise ValueError(symbol_candidates.append_skipped_languages(f"No symbol matching '{name_path_pattern}' found"))
         else:
             # There are multiple candidates.
             # If only one of the candidates has the given pattern as its exact name path, return that one
@@ -903,8 +910,10 @@ class LanguageServerSymbolRetriever:
             # otherwise, raise an error
             include_rel_path = within_relative_path is not None
             raise ValueError(
-                f"Found multiple {len(symbol_candidates)} symbols matching '{name_path_pattern}'. "
-                "They are: \n" + json.dumps([s.to_dict(kind=True, relative_path=include_rel_path) for s in symbol_candidates], indent=2)
+                symbol_candidates.append_skipped_languages(
+                    f"Found multiple {len(symbol_candidates)} symbols matching '{name_path_pattern}'. "
+                    "They are: \n" + json.dumps([s.to_dict(kind=True, relative_path=include_rel_path) for s in symbol_candidates], indent=2)
+                )
             )
 
     def find_by_location(

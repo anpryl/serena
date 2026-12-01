@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import psutil
 import pytest
@@ -20,6 +21,7 @@ from serena.config.serena_config import ProjectConfig, SerenaConfig
 from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, NoLanguageServerForFile
 from serena.ls_resolver import LanguageServerResolver
 from serena.project import Project
+from serena.repl.api.lsp_api import LspApi
 from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
 from serena.task_executor import TaskExecutor
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
@@ -342,6 +344,24 @@ def test_a_search_result_that_skipped_a_language_survives_a_pickle_round_trip() 
     assert [s.get_name_path() for s in restored] == [s.get_name_path() for s in found] == ["main_fn"]
     assert restored.describe_skipped_languages() == found.describe_skipped_languages()
     assert "simulated: python cannot start" in (restored.describe_skipped_languages() or "")
+
+
+def test_a_project_wide_search_with_too_many_matches_names_each_language_it_did_not_search() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "util.go", "app.py"])
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    agent.serena_config.default_max_tool_answer_chars = 10000
+
+    with pytest.raises(ValueError) as too_many:
+        LspApi(agent).find_symbol("_fn", substring_matching=True, max_matches=1)
+    with pytest.raises(ValueError) as ambiguous:
+        LanguageServerSymbolRetriever(cast(Project, project)).find_unique("_fn", substring_matching=True)
+
+    for error in (too_many.value, ambiguous.value):
+        assert "main_fn" in str(error)
+        assert "python failed to start: simulated: python cannot start" in str(error)
 
 
 def test_project_wide_queries_cover_a_language_whose_first_file_was_created_after_the_last_poll() -> None:
