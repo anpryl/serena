@@ -1,6 +1,7 @@
 """Language servers chosen per file and started on first use, with real language servers."""
 
 import shutil
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from serena.config.serena_config import SerenaConfig
-from serena.ls_manager import LanguageServerStartFailed
+from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, NoLanguageServerForFile
 from serena.project import Project
 from serena.symbol import LanguageServerSymbolRetriever
 from solidlsp.ls_config import LanguageServerId
@@ -124,3 +125,40 @@ def test_a_restart_reports_a_language_that_still_cannot_start(tmp_path: Path) ->
         failures = project.restart_language_servers()
 
         assert [failure.ls_id for failure in failures] == [LanguageServerId.PYTHON]
+
+
+@_requires(LanguageServerId.PYTHON)
+@pytest.mark.skipif(shutil.which("pyright-langserver") is None, reason="needs pyright-langserver on the PATH")
+@pytest.mark.parametrize("recovery", ["retry delay", "restart"])
+def test_a_language_that_failed_to_start_starts_after_the_retry_delay_or_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recovery: str
+) -> None:
+    monkeypatch.setattr(LanguageServerManager, "_RETRY_DELAY", 2.0)
+    launcher = tmp_path / "bin" / "pyright-langserver"
+    serena_config = create_default_serena_config()
+    serena_config.ls_specific_settings = {"python": {"ls_path": str(launcher)}}
+    with _project(tmp_path / "project", {"app.py": "def py_greeting():\n    return 'hi'\n"}, serena_config) as project:
+        with pytest.raises(LanguageServerStartFailed):
+            project.get_language_server_manager_or_raise().get_language_server("app.py")
+        launcher.parent.mkdir()
+        launcher.symlink_to(shutil.which("pyright-langserver"))  # type: ignore[arg-type]
+        with pytest.raises(LanguageServerStartFailed):
+            project.get_language_server_manager_or_raise().get_language_server("app.py")
+
+        if recovery == "restart":
+            assert project.restart_language_servers() == []
+        else:
+            time.sleep(2.1)
+        symbols = LanguageServerSymbolRetriever(project).find("py_greeting", within_relative_path="app.py")
+
+        assert [symbol.get_name_path() for symbol in symbols] == ["py_greeting"]
+
+
+def test_a_markdown_file_resolves_to_no_language_server_and_starts_none(tmp_path: Path) -> None:
+    with _project(tmp_path, {"README.md": "# Title\n", "app.py": "x = 1\n"}) as project:
+        manager = project.get_language_server_manager_or_raise()
+
+        assert not manager.has_suitable_ls_for_file("README.md")
+        with pytest.raises(NoLanguageServerForFile):
+            manager.get_language_server("README.md")
+        assert manager.get_active_language_server_ids() == []
