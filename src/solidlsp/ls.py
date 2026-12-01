@@ -16,7 +16,7 @@ from copy import copy
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from time import monotonic, perf_counter, sleep
-from typing import Any, Self, Union, cast
+from typing import TYPE_CHECKING, Any, Self, Union, cast
 
 import pathspec
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, SingleQuotedScalarString
@@ -25,7 +25,6 @@ from sensai.util.pickle import getstate
 from sensai.util.string import ToStringMixin
 
 from serena.util.file_system import match_path
-from serena.util.text_utils import MatchedConsecutiveLines
 from solidlsp import ls_types
 from solidlsp.dependency_provider import (
     LanguageServerDependencyProvider,
@@ -61,6 +60,9 @@ from solidlsp.lsp_protocol_handler.server import (
 from solidlsp.settings import SolidLSPSettings
 from solidlsp.util.cache import load_cache, save_cache
 from solidlsp.util.pickle_util import SafePickleLoader
+
+if TYPE_CHECKING:
+    from serena.util.text_utils import MatchedConsecutiveLines
 
 RawDocumentSymbol = Union[DocumentSymbol, SymbolInformation]
 """
@@ -1862,7 +1864,7 @@ class SolidLanguageServer(ABC):
 
     def retrieve_content_around_line(
         self, relative_file_path: str, line: int, context_lines_before: int = 0, context_lines_after: int = 0
-    ) -> MatchedConsecutiveLines:
+    ) -> "MatchedConsecutiveLines":
         """
         Retrieve the content of the given file around the given line.
 
@@ -1873,6 +1875,9 @@ class SolidLanguageServer(ABC):
 
         :return MatchedConsecutiveLines: A container with the desired lines.
         """
+        # imported here, since serena.util.text_utils imports solidlsp, whose package imports this module
+        from serena.util.text_utils import MatchedConsecutiveLines
+
         with self.open_file(relative_file_path) as file_data:
             file_contents = file_data.contents
         return MatchedConsecutiveLines.from_file_contents(
