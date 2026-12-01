@@ -1329,6 +1329,8 @@ class TestSerenaAgent:
         """Tests that file-level edits report newly introduced diagnostics."""
         relative_path = os.path.join("test_repo", "services.py")
         replace_content_tool = serena_agent.get_tool(ReplaceContentTool)
+        # an edit reports the diagnostics of a running language server only; it never starts one
+        serena_agent.get_language_server_manager_or_raise().get_language_server(relative_path)
         try:
             replace_content_tool.ENABLE_DIAGNOSTICS = True
 
