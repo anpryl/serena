@@ -1,0 +1,60 @@
+import pytest
+
+from serena.config.serena_config import SerenaConfig
+from serena.ls_resolver import LanguageServerResolver
+from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
+
+
+def _resolver(ls_priorities: dict[str, int] | None = None) -> LanguageServerResolver:
+    return LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig(ls_priorities=ls_priorities))
+
+
+@pytest.mark.parametrize(
+    ("relative_path", "expected"),
+    [
+        ("src/pkg/module.py", LanguageServerId.PYTHON),
+        ("web/index.ts", LanguageServerId.TYPESCRIPT),
+        ("web/App.vue", LanguageServerId.VUE),
+        ("cmd/main.go", LanguageServerId.GO),
+        ("flake.nix", LanguageServerId.NIX),
+        ("scripts/deploy.sh", LanguageServerId.BASH),
+        ("src/Main.CPP", LanguageServerId.CPP),
+        ("ebin/app.app.src", LanguageServerId.ERLANG),
+    ],
+)
+def test_a_file_is_served_by_the_highest_priority_server_accepting_its_name(relative_path: str, expected: LanguageServerId) -> None:
+    assert _resolver().resolve(relative_path) == expected
+
+
+@pytest.mark.parametrize("relative_path", ["README.md", "package.json", "docs/notes.txt", "Makefile", "src"])
+def test_a_file_no_programming_language_server_accepts_resolves_to_nothing(relative_path: str) -> None:
+    assert _resolver().resolve(relative_path) is None
+
+
+def test_servers_of_equal_priority_are_chosen_in_registry_order() -> None:
+    assert _resolver().resolve("src/view.m") == LanguageServerId.CPP
+
+
+@pytest.mark.parametrize(
+    ("ls_priorities", "relative_path", "expected"),
+    [
+        ({"python_jedi": 5}, "module.py", LanguageServerId.PYTHON_JEDI),
+        ({"vue": 3}, "index.ts", LanguageServerId.VUE),
+        ({"matlab": 3}, "view.m", LanguageServerId.MATLAB),
+    ],
+)
+def test_configured_priorities_change_the_chosen_server(
+    ls_priorities: dict[str, int], relative_path: str, expected: LanguageServerId
+) -> None:
+    assert _resolver(ls_priorities).resolve(relative_path) == expected
+
+
+def test_a_server_with_priority_zero_serves_no_file() -> None:
+    assert _resolver({"go": 0}).resolve("main.go") is None
+
+
+def test_code_extensions_cover_the_files_that_resolve() -> None:
+    extensions = _resolver().code_extensions()
+
+    assert {".py", ".go", ".nix", ".sh", ".ts", ".vue"} <= set(extensions)
+    assert ".md" not in extensions
