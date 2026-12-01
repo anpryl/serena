@@ -1,0 +1,87 @@
+"""Language servers chosen per file and started on first use, with real language servers."""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from serena.config.serena_config import SerenaConfig
+from serena.ls_manager import LanguageServerStartFailed
+from serena.project import Project
+from serena.symbol import LanguageServerSymbolRetriever
+from solidlsp.ls_config import LanguageServerId
+from test.conftest import create_default_serena_config, language_server_tests_enabled
+
+_GO_FILES = {
+    "go.mod": "module example.com/greeting\n\ngo 1.21\n",
+    "main.go": 'package main\n\nfunc GoGreeting() string {\n\treturn "hi"\n}\n\nfunc main() {}\n',
+}
+
+
+def _requires(*ls_ids: LanguageServerId) -> Callable[[Callable], Callable]:
+    """Marks a test with the markers of the given languages and skips it where one of their servers is unavailable."""
+
+    def decorate(test: Callable) -> Callable:
+        for ls_id in ls_ids:
+            test = getattr(pytest.mark, ls_id.get_key())(test)
+            test = pytest.mark.skipif(not language_server_tests_enabled(ls_id), reason=f"{ls_id.get_key()} tests are disabled")(test)
+        return test
+
+    return decorate
+
+
+@contextmanager
+def _project(root: Path, files: dict[str, str], serena_config: SerenaConfig | None = None) -> Iterator[Project]:
+    for rel_path, content in files.items():
+        (root / rel_path).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel_path).write_text(content)
+    project = Project.load(root, serena_config=serena_config or create_default_serena_config())
+    project.create_language_server_manager()
+    try:
+        yield project
+    finally:
+        project.shutdown(timeout=5)
+
+
+@_requires(LanguageServerId.PYTHON)
+def test_a_project_whose_list_of_language_servers_is_empty_serves_its_python_file(tmp_path: Path) -> None:
+    files = {
+        ".serena/project.yml": "project_name: empty_list\nlanguage_servers: []\n",
+        "app.py": "def py_greeting():\n    return 'hi'\n",
+    }
+    with _project(tmp_path, files) as project:
+        symbols = LanguageServerSymbolRetriever(project).find("py_greeting", within_relative_path="app.py")
+
+        assert [symbol.get_name_path() for symbol in symbols] == ["py_greeting"]
+
+
+@_requires(LanguageServerId.GO, LanguageServerId.NIX)
+def test_a_project_wide_query_returns_symbols_of_every_language_in_the_project(tmp_path: Path) -> None:
+    files = {**_GO_FILES, "greeting.nix": '{\n  nixGreeting = "hi";\n}\n'}
+    with _project(tmp_path, files) as project:
+        symbols = LanguageServerSymbolRetriever(project).find("Greeting", substring_matching=True)
+
+        assert {(symbol.get_name_path(), symbol.relative_path) for symbol in symbols} >= {
+            ("GoGreeting", "main.go"),
+            ("nixGreeting", "greeting.nix"),
+        }
+
+
+@_requires(LanguageServerId.GO)
+def test_a_language_whose_server_cannot_start_fails_only_its_own_files(tmp_path: Path) -> None:
+    serena_config = create_default_serena_config()
+    serena_config.ls_specific_settings = {"python": {"ls_path": str(tmp_path / "missing" / "pyright-langserver")}}
+    files = {**_GO_FILES, "app.py": "def py_greeting():\n    return 'hi'\n"}
+    with _project(tmp_path, files, serena_config) as project:
+        manager = project.get_language_server_manager_or_raise()
+        retriever = LanguageServerSymbolRetriever(project)
+
+        with pytest.raises(LanguageServerStartFailed) as first_failure:
+            manager.get_language_server("app.py")
+        go_symbols = retriever.find("GoGreeting", within_relative_path="main.go")
+        with pytest.raises(LanguageServerStartFailed) as repeated_failure:
+            manager.get_language_server("app.py")
+
+        assert [symbol.get_name_path() for symbol in go_symbols] == ["GoGreeting"]
+        assert str(repeated_failure.value).splitlines()[0] == str(first_failure.value).splitlines()[0]
