@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +26,7 @@ from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
 from serena.task_executor import TaskExecutor
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
 from solidlsp.ls_exceptions import SolidLSPException
+from solidlsp.ls_process import LanguageServerTerminatedException
 from solidlsp.ls_types import SymbolKind, UnifiedSymbolInformation
 
 
@@ -385,6 +386,85 @@ def test_the_diagnostics_of_a_symbol_found_project_wide_name_each_language_that_
 
     assert "go warning in main.go" in rendered
     assert "python failed to start: simulated: python cannot start" in rendered
+
+
+def _fail_request(request: str, error: Exception | None = None) -> Callable[[pytest.MonkeyPatch], None]:
+    def raise_error(*args: object, **kwargs: object) -> Any:
+        raise error or TimeoutError("Request timed out (timeout=1)")
+
+    return lambda monkeypatch: monkeypatch.setattr(_FakeLanguageServer, request, raise_error)
+
+
+def _break_symbol_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes the body of every function symbol fail to be read, like a body whose range lies outside its file."""
+    request_full_symbol_tree = _FakeLanguageServer.request_full_symbol_tree
+
+    def raise_index_error() -> str:
+        raise IndexError("line 7 is outside the file")
+
+    def with_broken_bodies(self: _FakeLanguageServer, *args: Any, **kwargs: Any) -> list[dict]:
+        file_symbols = request_full_symbol_tree(self, *args, **kwargs)
+        for file_symbol in file_symbols:
+            for function in file_symbol["children"]:
+                function["body"] = SimpleNamespace(get_text=raise_index_error)
+        return file_symbols
+
+    monkeypatch.setattr(_FakeLanguageServer, "request_full_symbol_tree", with_broken_bodies)
+
+
+@pytest.mark.parametrize(
+    ("break_server", "query"),
+    [
+        (_fail_request("request_full_symbol_tree"), lambda api: api.find_symbol("main_fn")),
+        (
+            _fail_request("request_full_symbol_tree", OSError(2, "No such file or directory", "main.go")),
+            lambda api: api.find_symbol("main_fn"),
+        ),
+        (None, lambda api: api.find_symbol("")),
+        (_fail_request("request_hover"), lambda api: api.find_symbol("main_fn", include_info=True)),
+        (_break_symbol_bodies, lambda api: api.find_symbol("main_fn", include_body=True).represent()),
+        (_fail_request("request_text_document_diagnostics"), lambda api: api.get_diagnostics_for_symbol("main_fn")),
+    ],
+    ids=["symbol tree request", "file read", "name path matching", "info request", "body retrieval", "diagnostics request"],
+)
+def test_a_project_wide_query_that_fails_after_skipping_a_language_names_it_in_its_error(
+    monkeypatch: pytest.MonkeyPatch,
+    break_server: Callable[[pytest.MonkeyPatch], None] | None,
+    query: Callable[[LspApi], object],
+) -> None:
+    if break_server is not None:
+        break_server(monkeypatch)
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "app.py"])
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    agent.serena_config.default_max_tool_answer_chars = 10000
+
+    with pytest.raises(Exception) as error:
+        query(LspApi(agent))
+
+    assert "python failed to start: simulated: python cannot start" in str(error.value)
+
+
+def test_a_project_wide_query_whose_language_server_terminated_after_skipping_a_language_still_reports_the_termination(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_terminated(*args: object, **kwargs: object) -> Any:
+        raise SolidLSPException(
+            "Error processing request workspace/symbol", cause=LanguageServerTerminatedException("terminated", LanguageServerId.GO)
+        )
+
+    monkeypatch.setattr(_FakeLanguageServer, "request_full_symbol_tree", raise_terminated)
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "app.py"])
+
+    with pytest.raises(SolidLSPException) as error:
+        LanguageServerSymbolRetriever(cast(Project, project)).find("main_fn")
+
+    assert error.value.get_affected_language() == LanguageServerId.GO
+    assert "python failed to start: simulated: python cannot start" in str(error.value)
 
 
 def test_a_skipped_language_is_named_with_the_reason_its_language_server_failed_a_request_while_starting() -> None:

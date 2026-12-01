@@ -666,6 +666,28 @@ class FoundSymbols(list[LanguageServerSymbol]):
         skipped_languages = self.describe_skipped_languages()
         return statement if skipped_languages is None else f"{statement}\n{skipped_languages}"
 
+    @staticmethod
+    @contextmanager
+    def appending_to_errors(statement: str | None) -> Iterator[None]:
+        """
+        Appends a statement to the message of any exception raised within the context. The exception keeps its type,
+        such that handlers that depend on it still apply (e.g. the restart of a language server that terminated),
+        unless its message cannot be extended; it is then replaced by a `RuntimeError` caused by it.
+
+        :param statement: the statement to append, such as the description of the languages a search did not cover;
+            None to append nothing
+        """
+        try:
+            yield
+        except Exception as e:
+            if statement is None:
+                raise
+            if e.args and isinstance(e.args[0], str):
+                e.args = (f"{e.args[0]}\n{statement}", *e.args[1:])
+            if statement in str(e):
+                raise
+            raise RuntimeError(f"{type(e).__name__}: {e}\n{statement}") from e
+
     def get_unique(self, name_path_pattern: str, include_relative_path: bool) -> LanguageServerSymbol:
         """
         :param name_path_pattern: the name path pattern the symbols were found with
@@ -903,20 +925,25 @@ class LanguageServerSymbolRetriever:
             project_language_servers = self._ls_manager.get_project_language_servers(within_relative_path or None)
             symbols.skipped_languages.extend(SkippedLanguage.of(failure) for failure in project_language_servers.skipped)
             # each server contributes the files resolved to it only, as several servers may accept the same file
-            symbol_roots_by_server = [
-                lang_server.request_full_symbol_tree(
-                    within_relative_path=within_relative_path,
-                    include_file=functools.partial(self._ls_manager.is_served_by, ls_id=lang_server.ls_id),
-                )
-                for lang_server in project_language_servers.servers
-            ]
-        for symbol_roots in symbol_roots_by_server:
-            for root in symbol_roots:
-                symbols.extend(
-                    LanguageServerSymbol(root).find(
-                        name_path_pattern, include_kinds=include_kinds, exclude_kinds=exclude_kinds, substring_matching=substring_matching
+            with FoundSymbols.appending_to_errors(symbols.describe_skipped_languages()):
+                symbol_roots_by_server = [
+                    lang_server.request_full_symbol_tree(
+                        within_relative_path=within_relative_path,
+                        include_file=functools.partial(self._ls_manager.is_served_by, ls_id=lang_server.ls_id),
                     )
-                )
+                    for lang_server in project_language_servers.servers
+                ]
+        with FoundSymbols.appending_to_errors(symbols.describe_skipped_languages()):
+            for symbol_roots in symbol_roots_by_server:
+                for root in symbol_roots:
+                    symbols.extend(
+                        LanguageServerSymbol(root).find(
+                            name_path_pattern,
+                            include_kinds=include_kinds,
+                            exclude_kinds=exclude_kinds,
+                            substring_matching=substring_matching,
+                        )
+                    )
         return symbols
 
     def find_unique(

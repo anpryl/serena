@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from serena.code_editor import LanguageServerCodeEditor
 from serena.lsp.lsp_diagnostics import GroupedDiagnostics
 from serena.symbol import (
+    FoundSymbols,
     LanguageServerSymbol,
     LanguageServerSymbolDictGrouper,
     LanguageServerSymbolRetriever,
@@ -170,7 +171,8 @@ class LspSymbolCollectionRenderer(Renderer[LspSymbolCollection]):
         def create_short_result_relative_path_to_name_paths() -> str:
             return f"Shortened result:\n{TextOutputUtils.to_json(obj.relative_path_to_name_paths_())}"
 
-        result = self._to_json(self._group(self.symbol_dicts_(obj.symbols, obj.info_by_symbol_)))
+        with FoundSymbols.appending_to_errors(obj.incompleteness_note_):
+            result = self._to_json(self._group(self.symbol_dicts_(obj.symbols, obj.info_by_symbol_)))
         return self._limit_length(
             result, shortened_result_factories=[create_short_result_relative_path_to_name_paths], note=obj.incompleteness_note_
         )
@@ -540,9 +542,9 @@ class LspApi(FacadeApi):
             include_info=include_info,
         )
         renderer = LspSymbolCollectionRenderer(self._agent, max_answer_chars, output_params, grouper=self.find_symbol_dict_grouper_)
-        symbol_collection = LspSymbolCollection(
-            symbols, renderer, self._request_info(symbol_retriever, symbols, output_params), symbols.describe_skipped_languages()
-        )
+        with FoundSymbols.appending_to_errors(symbols.describe_skipped_languages()):
+            info_by_symbol = self._request_info(symbol_retriever, symbols, output_params)
+        symbol_collection = LspSymbolCollection(symbols, renderer, info_by_symbol, symbols.describe_skipped_languages())
 
         # check for max_matches limit exceeded
         n_matches = len(symbols)
@@ -756,11 +758,12 @@ class LspApi(FacadeApi):
         symbol_retriever = self._create_symbol_retriever()
         symbols = symbol_retriever.find(name_path, substring_matching=False, within_relative_path=reference_file or None)
         symbol = symbols.get_unique(name_path, include_relative_path=bool(reference_file))
-        diagnostics_by_symbol = symbol_retriever.get_symbol_diagnostics_by_location(
-            symbol.location,
-            check_symbol_references=check_symbol_references,
-            min_severity=min_severity,
-        )
+        with FoundSymbols.appending_to_errors(symbols.describe_skipped_languages()):
+            diagnostics_by_symbol = symbol_retriever.get_symbol_diagnostics_by_location(
+                symbol.location,
+                check_symbol_references=check_symbol_references,
+                min_severity=min_severity,
+            )
 
         grouped_diagnostics = GroupedDiagnostics()
         for symbol, diagnostics in diagnostics_by_symbol.items():
