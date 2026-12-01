@@ -605,3 +605,30 @@ def test_stopping_all_servers_stops_a_server_whose_start_has_not_returned(_clean
     factory.start_gate.set()
     caller.join(timeout=5)
     assert len(errors) == 1
+
+
+def test_a_server_created_after_all_servers_stopped_leaves_no_process(_cleanup_leftover_pids) -> None:
+    factory = _FakeLanguageServerFactory(spawn_process=True)
+    factory.gate = threading.Event()
+    factory.start_gate = threading.Event()
+    manager = _manager(factory)
+    errors: list[Exception] = []
+
+    def call() -> None:
+        try:
+            manager.get_language_server("main.go")
+        except Exception as e:
+            errors.append(e)
+
+    caller = _call_in_thread(call)
+    assert factory.start_began.wait(timeout=5)
+    manager.stop_all()
+    factory.gate.set()
+    caller.join(timeout=5)
+    created = factory.created[0]
+    if created.proc is not None:
+        _cleanup_leftover_pids.append(created.proc.pid)
+    factory.start_gate.set()
+
+    assert len(errors) == 1
+    assert created.proc is None or created.proc.poll() is not None, "a server created after stopping should leave no process"
