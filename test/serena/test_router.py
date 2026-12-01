@@ -725,7 +725,6 @@ class TestCodeFileList:
 
         assert ".py" in listing.read_text().splitlines()
 
-
     def test_extensions_configured_for_a_language_server_are_listed(self, tmp_path: Path) -> None:
         root = (tmp_path / "project").resolve()
         (root / ".serena").mkdir(parents=True)
