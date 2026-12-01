@@ -65,6 +65,17 @@ class TestProjectCreate:
         yml_path = os.path.join(temp_project_dir, ".serena", "project.yml")
         assert os.path.exists(yml_path), f"project.yml not found at {yml_path}"
 
+    @pytest.mark.parametrize("option", ["--language", "--ls"])
+    @pytest.mark.parametrize("command", ["create", "index"])
+    def test_the_language_option_is_accepted_and_ignored_with_a_warning(self, cli_runner, temp_project_dir, command: str, option: str):
+        result = cli_runner.invoke(
+            getattr(ProjectCommands, command), [temp_project_dir, option, "python", "--log-level", "ERROR", "--timeout", "5"]
+        )
+
+        assert result.exit_code == 0, f"Command failed: {result.output}"
+        assert "Warning: ignoring --language python" in result.output
+        assert os.path.exists(os.path.join(temp_project_dir, ".serena", "project.yml"))
+
     def test_create_with_name(self, cli_runner, temp_project_dir):
         """Test project creation with custom name."""
         result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--name", "my-custom-project"])

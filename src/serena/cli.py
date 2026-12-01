@@ -834,6 +834,25 @@ class ProjectCommands(AutoRegisteringGroup):
             name="project", help="Manage Serena projects. You can run `project <command> --help` for more info on each command."
         )
 
+    _IGNORED_LANGUAGE_OPTION = click.option(
+        "--ls",
+        "--language",
+        "language",
+        type=str,
+        multiple=True,
+        help="Ignored, kept for existing scripts: the language server for each file is chosen from its name and "
+        "ls_priorities in the global configuration.",
+    )
+
+    @staticmethod
+    def _warn_about_ignored_language_option(language: tuple[str, ...]) -> None:
+        if language:
+            click.echo(
+                f"Warning: ignoring --language {' '.join(language)}: the language server for each file is chosen from its name "
+                "and ls_priorities in the global configuration.",
+                err=True,
+            )
+
     @staticmethod
     def _create_project(project_path: str, name: str | None) -> RegisteredProject:
         """
@@ -863,6 +882,7 @@ class ProjectCommands(AutoRegisteringGroup):
     @click.command("create", help="Create a new Serena project configuration.", context_settings={"max_content_width": _MAX_CONTENT_WIDTH})
     @click.argument("project_path", type=click.Path(exists=True, file_okay=False), default=os.getcwd())
     @click.option("--name", type=str, default=None, help="Project name; defaults to directory name if not specified.")
+    @_IGNORED_LANGUAGE_OPTION
     @click.option("--index", is_flag=True, help="Index the project after creation.")
     @click.option(
         "--log-level",
@@ -871,7 +891,8 @@ class ProjectCommands(AutoRegisteringGroup):
         help="Log level for indexing (only used if --index is set).",
     )
     @click.option("--timeout", type=float, default=10, help="Timeout for indexing a single file (only used if --index is set).")
-    def create(project_path: str, name: str | None, index: bool, log_level: str, timeout: float) -> None:
+    def create(project_path: str, name: str | None, language: tuple[str, ...], index: bool, log_level: str, timeout: float) -> None:
+        ProjectCommands._warn_about_ignored_language_option(language)
         try:
             registered_project = ProjectCommands._create_project(project_path, name)
             if index:
@@ -911,6 +932,7 @@ class ProjectCommands(AutoRegisteringGroup):
     )
     @click.argument("project", type=PROJECT_TYPE, default=os.getcwd(), required=False)
     @click.option("--name", type=str, default=None, help="Project name (only used if auto-creating project.yml).")
+    @_IGNORED_LANGUAGE_OPTION
     @click.option(
         "--log-level",
         type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]),
@@ -918,7 +940,8 @@ class ProjectCommands(AutoRegisteringGroup):
         help="Log level for indexing.",
     )
     @click.option("--timeout", type=float, default=10, help="Timeout for indexing a single file.")
-    def index(project: str, name: str | None, log_level: str, timeout: float) -> None:
+    def index(project: str, name: str | None, language: tuple[str, ...], log_level: str, timeout: float) -> None:
+        ProjectCommands._warn_about_ignored_language_option(language)
         serena_config = SerenaConfig.from_config_file()
         registered_project = serena_config.get_registered_project(project, autoregister=True)
         if registered_project is None:
