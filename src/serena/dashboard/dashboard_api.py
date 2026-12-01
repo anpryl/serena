@@ -23,7 +23,6 @@ from serena.tools import ReadMemoryTool
 from serena.util.logging import MemoryLogHandler
 from serena.util.pypi import PyPIPackageInfo
 from serena.util.version import Version
-from solidlsp.ls_config import LanguageServerRegistry
 
 if TYPE_CHECKING:
     from serena.agent import SerenaAgent
@@ -85,18 +84,6 @@ class ResponseConfigOverview(BaseModel):
     current_client: str | None
     serena_version: str
     newer_serena_version: str | None
-
-
-class ResponseAvailableLanguages(BaseModel):
-    languages: list[str]
-
-
-class RequestAddLanguage(BaseModel):
-    language: str
-
-
-class RequestRemoveLanguage(BaseModel):
-    language: str
 
 
 class RequestGetMemory(BaseModel):
@@ -352,35 +339,6 @@ class SerenaDashboardAPI:
             self._agent.shutdown()
             return {"status": "shutting down"}
 
-        @self._app.route("/get_available_languages", methods=["GET"])
-        def get_available_languages() -> dict[str, Any]:
-            result = self._get_available_languages()
-            return result.model_dump()
-
-        @self._app.route("/add_language", methods=["POST"])
-        def add_language() -> dict[str, str]:
-            request_data = request.get_json()
-            if not request_data:
-                return {"status": "error", "message": "No data provided"}
-            request_add_language = RequestAddLanguage.model_validate(request_data)
-            try:
-                self._add_language(request_add_language)
-                return {"status": "success", "message": f"Language {request_add_language.language} added successfully"}
-            except Exception as e:
-                return {"status": "error", "message": str(e)}
-
-        @self._app.route("/remove_language", methods=["POST"])
-        def remove_language() -> dict[str, str]:
-            request_data = request.get_json()
-            if not request_data:
-                return {"status": "error", "message": "No data provided"}
-            request_remove_language = RequestRemoveLanguage.model_validate(request_data)
-            try:
-                self._remove_language(request_remove_language)
-                return {"status": "success", "message": f"Language {request_remove_language.language} removed successfully"}
-            except Exception as e:
-                return {"status": "error", "message": str(e)}
-
         @self._app.route("/get_memory", methods=["POST"])
         def get_memory() -> dict[str, Any]:
             request_data = request.get_json()
@@ -547,9 +505,10 @@ class SerenaDashboardAPI:
         # Get active project info
         project = self._agent.get_active_project()
         active_project_name = project.project_name if project else None
+        running_ls_keys = [ls_id.get_key() for ls_id in self._agent.get_active_language_server_ids()]
         project_info: dict[str, str | bool | None] = {
             "name": active_project_name,
-            "language": ", ".join([ls_id.get_key() for ls_id in project.project_config.language_servers]) if project else None,
+            "language": ", ".join(running_ls_keys) if project else None,
             "path": str(project.project_root) if project else None,
             "is_trusted": project.is_trusted() if project else None,
         }
@@ -654,11 +613,6 @@ class SerenaDashboardAPI:
                 for facade_info in availability_info.facades
             ]
 
-        # Get list of languages for the active project
-        ls_ids = []
-        if project is not None:
-            ls_ids = [ls_id.get_key() for ls_id in project.project_config.language_servers]
-
         # Get file encoding for the active project
         encoding = None
         if project is not None:
@@ -683,7 +637,7 @@ class SerenaDashboardAPI:
             available_contexts=available_contexts,
             available_memories=available_memories,
             jetbrains_mode=self._agent.get_language_backend().is_jetbrains(),
-            languages=ls_ids,
+            languages=running_ls_keys,
             encoding=encoding,
             current_client=Tool.get_last_tool_call_client_str(),
             serena_version=self._agent.version,
@@ -692,22 +646,6 @@ class SerenaDashboardAPI:
 
     def _on_agent_config_changed(self) -> None:
         self._current_config_overview = self._compute_config_overview().model_dump()
-
-    def _get_available_languages(self) -> ResponseAvailableLanguages:
-        def run() -> ResponseAvailableLanguages:
-            all_languages = LanguageServerRegistry.get_instance().get_keys()
-
-            # Filter out already added languages for the active project
-            project = self._agent.get_active_project()
-            if project:
-                current_languages = [ls_id.get_key() for ls_id in project.project_config.language_servers]
-                available_languages = [lang for lang in all_languages if lang not in current_languages]
-            else:
-                available_languages = all_languages
-
-            return ResponseAvailableLanguages(languages=sorted(available_languages))
-
-        return self._agent.execute_task(run, logged=False)
 
     def _get_memory(self, request_get_memory: RequestGetMemory) -> ResponseGetMemory:
         def run() -> ResponseGetMemory:
@@ -829,16 +767,6 @@ class SerenaDashboardAPI:
             except Exception:
                 log.warning("Failed to read cached news data from %s", paths.news_file)
         return {}
-
-    def _add_language(self, request_add_language: RequestAddLanguage) -> None:
-        language = LanguageServerRegistry.get_instance().resolve(request_add_language.language)
-        # add_language is already thread-safe
-        self._agent.add_language_server(language)
-
-    def _remove_language(self, request_remove_language: RequestRemoveLanguage) -> None:
-        language = LanguageServerRegistry.get_instance().resolve(request_remove_language.language)
-        # remove_language is already thread-safe
-        self._agent.remove_language_server(language)
 
     @staticmethod
     def _find_first_free_port(start_port: int, host: str) -> int:

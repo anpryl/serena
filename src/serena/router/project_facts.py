@@ -10,6 +10,8 @@ from sensai.util import logging
 
 from serena.config.serena_config import ProjectConfig, SerenaConfig
 from serena.config.serena_paths import SerenaPaths
+from serena.ls_resolver import LanguageServerResolver
+from solidlsp.ls_config import LanguageServerRegistry
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +88,6 @@ class ProjectInspector:
             return ProjectFacts(name=root.name)
         backend = project_config.language_backend or self._serena_config.language_backend
         if backend.is_lsp():
-            extensions = sorted({ext for ls_id in project_config.language_servers for ext in ls_id.get_source_fn_matcher().file_extensions})
-            self._code_files.write(root, extensions)
+            resolver = LanguageServerResolver(LanguageServerRegistry.get_instance(), self._serena_config)
+            self._code_files.write(root, resolver.code_extensions())
         return ProjectFacts(name=project_config.project_name)

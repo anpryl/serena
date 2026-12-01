@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import logging
-import os.path
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import Future
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sensai.util.logging import LogTime
 
 from serena.config.serena_config import ProjectConfig, SerenaPaths
+from serena.ls_resolver import LanguageServerResolver
 from solidlsp import SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig, LanguageServerIdLike
 from solidlsp.lsp_protocol_handler.lsp_types import DidChangeWatchedFilesParams, FileChangeType, FileEvent
@@ -22,9 +24,35 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class LanguageServerManagerInitialisationError(Exception):
-    def __init__(self, message: str):
-        super().__init__(message)
+class NoLanguageServerForFile(Exception):
+    """
+    Raised for a file that no language server serves: no registered language server accepts its name, or the project
+    ignores it.
+    """
+
+    def __init__(self, relative_path: str):
+        super().__init__(
+            f"No language server serves {relative_path}: no language server supports its file type, or the project ignores it."
+        )
+        self.relative_path = relative_path
+
+
+class LanguageServerStartFailed(Exception):
+    """
+    Raised for a file whose language server failed to start.
+    """
+
+    def __init__(self, ls_id: LanguageServerIdLike, cause: Exception, retry_in: float):
+        """
+        :param ls_id: the language server that failed to start
+        :param cause: the error of the failed start
+        :param retry_in: the time, in seconds, until a call starts the language server again
+        """
+        super().__init__(
+            f"The language server {ls_id.get_key()} failed to start: {cause}\n"
+            f"Serena starts it again on the first call in {retry_in:.0f} s, or at once when the language server is restarted."
+        )
+        self.ls_id = ls_id
 
 
 class LanguageServerFactory:
@@ -76,7 +104,11 @@ class LanguageServerFactory:
 
 class LanguageServerManager:
     """
-    Manages one or more language servers for a project.
+    Manages the language servers of a project. A file is served by the language server that the resolver chooses for its
+    name, and that server is started the first time a file needs it.
+
+    A failed start affects only its language. It is remembered, and calls for the language raise its error without a new
+    start until `_RETRY_DELAY` seconds have passed; a restart starts the language server at once.
     """
 
     _CACHE_SAVE_INTERVAL = 30.0
@@ -84,174 +116,208 @@ class LanguageServerManager:
     the minimum time, in seconds, between two cache saves triggered by tool calls (see `save_all_caches_if_due`)
     """
 
+    _RETRY_DELAY = 300.0
+    """
+    the time, in seconds, after a failed start during which calls for the language raise the start's error
+    """
+
+    @dataclass(frozen=True)
+    class _StartFailure:
+        error: Exception
+        monotonic_time: float
+
     def __init__(
         self,
-        language_servers: dict[LanguageServerIdLike, SolidLanguageServer],
+        resolver: LanguageServerResolver,
         language_server_factory: LanguageServerFactory,
         project: "Project",
     ) -> None:
         """
-        :param language_servers: a mapping from language to language server; the servers are assumed to be already started.
-            The first server in the iteration order is used as the default server.
-            All servers are assumed to serve the same project root.
-        :param language_server_factory: factory for language server creation; if None, dynamic (re)creation of language servers
-            is not supported
+        :param resolver: the resolver that chooses the language server for a file
+        :param language_server_factory: the factory that creates the language servers
+        :param project: the project the language servers serve
         """
-        self._language_servers = language_servers
+        self._resolver = resolver
         self._language_server_factory = language_server_factory
+        self._project = project
+        self._lock = threading.Lock()
+        self._running: dict[LanguageServerIdLike, SolidLanguageServer] = {}
+        self._failed: dict[LanguageServerIdLike, LanguageServerManager._StartFailure] = {}
+        self._starting: dict[LanguageServerIdLike, Future[SolidLanguageServer]] = {}
+        self._project_languages: set[LanguageServerIdLike] | None = None
+        self._is_stopped = False
         self._last_cache_save_time: float | None = None
         self._file_change_notifier = LanguageServerFileChangeNotifier(project, self)
 
-    @property
-    def _default_language_server(self) -> SolidLanguageServer:
-        if len(self._language_servers) == 0:
-            raise ValueError("No language servers available in the manager")
-        return next(iter(self._language_servers.values()))
+    def _resolve(self, relative_path: str) -> LanguageServerIdLike | None:
+        if self._project.is_ignored_path(relative_path):
+            return None
+        return self._resolver.resolve(relative_path)
 
-    @staticmethod
-    def from_languages(
-        languages: list[LanguageServerIdLike], factory: LanguageServerFactory, project: "Project"
-    ) -> "LanguageServerManager":
+    def has_suitable_ls_for_file(self, relative_file_path: str) -> bool:
         """
-        Creates a manager with language servers for the given languages using the given factory.
-        The language servers are started in parallel threads.
-
-        :param languages: the languages for which to spawn language servers
-        :param factory: the factory for language server creation
-        :param project: the project for which the language servers are created
-        :return: the instance
+        :param relative_file_path: the path of a file, relative to the project root
+        :return: whether a language server serves the file; the language server is not started
         """
-
-        class StartLSThread(threading.Thread):
-            def __init__(self, ls_id: LanguageServerIdLike):
-                super().__init__(target=self._start_language_server, name="StartLS:" + ls_id.get_key())
-                self.ls_id = ls_id
-                self.language_server: SolidLanguageServer | None = None
-                self.exception: Exception | None = None
-
-            def _start_language_server(self) -> None:
-                try:
-                    with LogTime(f"Language server startup (ls_id={self.ls_id.get_key()})"):
-                        self.language_server = factory.create_language_server(self.ls_id)
-                        self.language_server.start()
-                        if not self.language_server.is_running():
-                            raise RuntimeError(f"Failed to start the language server {self.ls_id.get_key()}")
-                except Exception as e:
-                    log.error(f"Error starting language server {self.ls_id.get_key()}: {e}", exc_info=e)
-                    self.exception = e
-
-        # start language servers in parallel threads
-        threads = []
-        for language in languages:
-            thread = StartLSThread(language)
-            thread.start()
-            threads.append(thread)
-
-        # collect language servers and exceptions
-        language_servers: dict[LanguageServerIdLike, SolidLanguageServer] = {}
-        exceptions: dict[LanguageServerIdLike, Exception] = {}
-        for thread in threads:
-            thread.join()
-            if thread.exception is not None:
-                exceptions[thread.ls_id] = thread.exception
-            elif thread.language_server is not None:
-                language_servers[thread.ls_id] = thread.language_server
-
-        # If any server failed to start up, raise an exception and stop all started language servers.
-        # A server whose own thread raised has already stopped its own process, since
-        # SolidLanguageServer.start() cleans up after itself on failure; only the servers that
-        # started successfully (and are therefore absent from `exceptions`) still need stopping.
-        # We intentionally fail fast here. The user's intention is to work with all the specified languages,
-        # so if any of them is not available, it is better to make symbolic tool calls fail, bringing the issue to the
-        # user's attention instead of silently continuing with a subset of the language servers and potentially
-        # causing suboptimal agent behaviour.
-        if exceptions:
-            for ls in language_servers.values():
-                ls.stop()
-            failure_messages = "\n".join([f"{ls_id.get_key()}: {e}" for ls_id, e in exceptions.items()])
-            raise LanguageServerManagerInitialisationError(f"Failed to start {len(exceptions)} language server(s):\n{failure_messages}")
-
-        return LanguageServerManager(language_servers, factory, project)
-
-    def _ensure_functional_ls(self, ls: SolidLanguageServer) -> SolidLanguageServer:
-        if not ls.is_running():
-            log.warning(f"Language server for language {ls.ls_id} is not running; restarting ...")
-            ls = self.restart_language_server(ls.ls_id)
-        return ls
-
-    def _get_suitable_language_server(self, relative_path: str) -> SolidLanguageServer | None:
-        """:param relative_path: relative path to a file"""
-        for candidate in self._language_servers.values():
-            if not candidate.is_ignored_path(relative_path, ignore_unsupported_files=True):
-                return candidate
-        return None
+        return self._resolve(relative_file_path) is not None
 
     def get_language_server(self, relative_path: str) -> SolidLanguageServer:
-        """:param relative_path: relative path to a file"""
-        ls: SolidLanguageServer | None = None
-        if len(self._language_servers) > 1:
-            if os.path.isdir(relative_path):
-                raise ValueError(f"Expected a file path, but got a directory: {relative_path}")
-            ls = self._get_suitable_language_server(relative_path)
-        if ls is None:
-            ls = self._default_language_server
-        return self._ensure_functional_ls(ls)
+        """
+        :param relative_path: the path of a file, relative to the project root
+        :return: the running language server that serves the file, started if it is not running
+        :raises NoLanguageServerForFile: if no language server serves the file
+        :raises LanguageServerStartFailed: if the language server fails to start, or failed less than `_RETRY_DELAY` seconds ago
+        """
+        ls_id = self._resolve(relative_path)
+        if ls_id is None:
+            raise NoLanguageServerForFile(relative_path)
+        return self._request_start(ls_id).result()
 
-    def _create_and_start_language_server(self, ls_id: LanguageServerIdLike) -> SolidLanguageServer:
-        if self._language_server_factory is None:
-            raise ValueError(f"No language server factory available to create language server for {ls_id}")
-        language_server = self._language_server_factory.create_language_server(ls_id)
-        language_server.start()
-        self._language_servers[ls_id] = language_server
-        return language_server
+    def _request_start(self, ls_id: LanguageServerIdLike) -> "Future[SolidLanguageServer]":
+        """
+        :return: a future of the running language server for the given language: the running server, the start in
+            progress, or a new start
+        :raises LanguageServerStartFailed: if the language server failed to start less than `_RETRY_DELAY` seconds ago
+        """
+        with self._lock:
+            if self._is_stopped:
+                raise RuntimeError("The language server manager was stopped")
+
+            # the running server, or the start in progress
+            ls = self._running.get(ls_id)
+            if ls is not None and ls.is_running():
+                running: Future[SolidLanguageServer] = Future()
+                running.set_result(ls)
+                return running
+            starting = self._starting.get(ls_id)
+            if starting is not None:
+                return starting
+
+            # the remembered failure of a recent start
+            failure = self._failed.get(ls_id)
+            if failure is not None:
+                retry_in = failure.monotonic_time + self._RETRY_DELAY - time.monotonic()
+                if retry_in > 0:
+                    raise LanguageServerStartFailed(ls_id, failure.error, retry_in)
+
+            if ls is not None:
+                log.warning(f"Language server for language {ls_id.get_key()} is not running; restarting ...")
+            return self._start(ls_id, replaced=self._running.pop(ls_id, None))
+
+    def _start(self, ls_id: LanguageServerIdLike, replaced: SolidLanguageServer | None) -> "Future[SolidLanguageServer]":
+        """
+        Starts the language server for the given language in a thread of its own, such that a start outlives a caller
+        that stops waiting for it. Must be called with the lock held.
+
+        :param ls_id: the language server to start
+        :param replaced: the previous instance of the language server, which is stopped first after its cache is saved
+        :return: the future of the started language server
+        """
+        future: Future[SolidLanguageServer] = Future()
+        self._starting[ls_id] = future
+
+        def start() -> None:
+            try:
+                if replaced is not None:
+                    # keep the cache entries of the replaced server, which the new server loads from disk
+                    replaced.save_cache()
+                    self._stop_language_server(replaced)
+                with LogTime(f"Language server startup (ls_id={ls_id.get_key()})", logger=log):
+                    ls = self._language_server_factory.create_language_server(ls_id)
+                    ls.start()
+                    if not ls.is_running():
+                        raise RuntimeError(f"Failed to start the language server {ls_id.get_key()}")
+            except Exception as e:
+                log.error(f"Error starting language server {ls_id.get_key()}: {e}", exc_info=e)
+                with self._lock:
+                    self._failed[ls_id] = self._StartFailure(e, time.monotonic())
+                    del self._starting[ls_id]
+                future.set_exception(LanguageServerStartFailed(ls_id, e, self._RETRY_DELAY))
+                return
+
+            # a created server may have extended the file extensions of its language
+            self._resolver.refresh()
+
+            with self._lock:
+                del self._starting[ls_id]
+                is_stopped = self._is_stopped
+                if not is_stopped:
+                    self._running[ls_id] = ls
+                    self._failed.pop(ls_id, None)
+            if is_stopped:
+                self._stop_language_server(ls)
+                future.set_exception(RuntimeError("The language server manager was stopped"))
+            else:
+                future.set_result(ls)
+
+        threading.Thread(target=start, name="StartLS:" + ls_id.get_key(), daemon=True).start()
+        return future
 
     def restart_language_server(self, ls_id: LanguageServerIdLike) -> SolidLanguageServer:
         """
-        Forces recreation and restart of the language server for the given language.
-        The previous instance is stopped first, releasing any processes it left behind.
+        Starts the language server for the given language anew, also after a failed start. A running instance is stopped
+        first, releasing any processes it left behind; a start in progress is awaited instead.
 
         :param ls_id: the language server identifier
-        :return: the newly created language server
+        :return: the newly started language server
+        :raises LanguageServerStartFailed: if the language server fails to start
         """
-        if ls_id not in self._language_servers:
-            raise ValueError(f"No language server for language {ls_id.get_key()} present; cannot restart")
+        with self._lock:
+            if self._is_stopped:
+                raise RuntimeError("The language server manager was stopped")
+            self._failed.pop(ls_id, None)
+            future = self._starting.get(ls_id)
+            if future is None:
+                future = self._start(ls_id, replaced=self._running.pop(ls_id, None))
+        return future.result()
 
-        # keep the cache entries of the replaced server, which the new server loads from disk
-        self._language_servers[ls_id].save_cache()
+    def _get_project_languages(self) -> list[LanguageServerIdLike]:
+        with self._lock:
+            languages = self._project_languages
+        if languages is None:
+            languages = set()
+            for rel_path in self._file_change_notifier.get_source_file_paths():
+                ls_id = self._resolver.resolve(rel_path)
+                if ls_id is not None:
+                    languages.add(ls_id)
+            with self._lock:
+                self._project_languages = languages
+        return sorted(languages, key=lambda ls_id: ls_id.get_key())
 
-        self._stop_language_server(self._language_servers[ls_id])
-
-        return self._create_and_start_language_server(ls_id)
-
-    def add_language_server(self, ls_id: LanguageServerIdLike) -> SolidLanguageServer:
+    def iter_project_language_servers(self) -> Iterator[SolidLanguageServer]:
         """
-        Dynamically adds a new language server for the given language.
-
-        :param ls_id: the language server to add
-        :return: the newly created language server
+        Iterates over the language servers of all languages that serve a file of the project, starting the ones that are
+        not running (concurrently). A language whose server fails to start is skipped with a logged warning.
         """
-        if ls_id in self._language_servers:
-            raise ValueError(f"Language server {ls_id.get_key()} already present")
-        return self._create_and_start_language_server(ls_id)
+        starts: list[Future[SolidLanguageServer]] = []
+        for ls_id in self._get_project_languages():
+            try:
+                starts.append(self._request_start(ls_id))
+            except LanguageServerStartFailed as e:
+                log.warning(f"Skipping language {ls_id.get_key()} in a project-wide query: {e}")
+        for start in starts:
+            try:
+                ls = start.result()
+            except LanguageServerStartFailed as e:
+                log.warning(f"Skipping language {e.ls_id.get_key()} in a project-wide query: {e}")
+                continue
+            yield ls
 
-    def remove_language_server(self, ls_id: LanguageServerIdLike, save_cache: bool = False) -> None:
+    def iter_running_language_servers(self) -> Iterator[SolidLanguageServer]:
         """
-        Removes the language server for the given language, stopping it if it is running.
-
-        :param ls_id: the language
+        Iterates over the language servers that are running; none is started.
         """
-        if ls_id not in self._language_servers:
-            raise ValueError(f"No language server for language {ls_id.get_key()} present; cannot remove")
-        ls = self._language_servers.pop(ls_id)
-        self._stop_language_server(ls, save_cache=save_cache)
+        with self._lock:
+            servers = list(self._running.values())
+        for ls in servers:
+            if ls.is_running():
+                yield ls
 
     def get_active_language_server_ids(self) -> list[LanguageServerIdLike]:
         """
-        Returns the list of languages for which language servers are currently managed.
-
-        :return: list of languages
+        :return: the languages whose language servers are running
         """
-        return list(self._language_servers.keys())
+        return [ls.ls_id for ls in self.iter_running_language_servers()]
 
     @staticmethod
     def _stop_language_server(ls: SolidLanguageServer, save_cache: bool = False, timeout: float = 2.0) -> None:
@@ -260,32 +326,32 @@ class LanguageServerManager:
         log.info(f"Stopping language server for language {ls.ls_id} ...")
         ls.stop(shutdown_timeout=timeout)
 
-    def iter_language_servers(self) -> Iterator[SolidLanguageServer]:
-        for ls in self._language_servers.values():
-            yield self._ensure_functional_ls(ls)
-
     def stop_all(self, save_cache: bool = False, timeout: float = 2.0) -> None:
         """
-        Stops all managed language servers.
+        Stops all language servers, including the ones that exited but may have left processes behind, and makes
+        starts in progress stop their servers once started.
 
         :param save_cache: whether to save the cache before stopping
         :param timeout: timeout for shutdown of each language server
         """
-        for ls in self._language_servers.values():
+        with self._lock:
+            self._is_stopped = True
+            servers = list(self._running.values())
+            self._running.clear()
+        for ls in servers:
             self._stop_language_server(ls, save_cache=save_cache, timeout=timeout)
 
     def save_all_caches(self) -> None:
         """
-        Saves the caches of all managed language servers.
+        Saves the caches of all running language servers.
         """
-        for ls in self.iter_language_servers():
-            if ls.is_running():
-                ls.save_cache()
+        for ls in self.iter_running_language_servers():
+            ls.save_cache()
         self._last_cache_save_time = time.monotonic()
 
     def save_all_caches_if_due(self) -> None:
         """
-        Saves the caches of all managed language servers unless they were saved less than `_CACHE_SAVE_INTERVAL`
+        Saves the caches of all running language servers unless they were saved less than `_CACHE_SAVE_INTERVAL`
         seconds ago, such that frequent tool calls do not rewrite large caches every time.
         Changes not saved yet are saved when the language servers are stopped or restarted.
         """
@@ -293,12 +359,9 @@ class LanguageServerManager:
             return
         self.save_all_caches()
 
-    def has_suitable_ls_for_file(self, relative_file_path: str) -> bool:
-        return self._get_suitable_language_server(relative_file_path) is not None
-
     def sync_file_system_changes(self) -> int:
         """
-        Polls the file system for changes to source files and notifies the language servers of any changes
+        Polls the file system for changes to source files and notifies the running language servers of any changes
         (particularly changes that happened outside of Serena's own file tools, which are not covered by
         the notifications sent by those tools/CodeEditor).
 
@@ -306,6 +369,9 @@ class LanguageServerManager:
         """
         log.info("Polling file system for changes to source files ...")
         num_changes = self._file_change_notifier.poll_and_notify()
+        if num_changes > 0:
+            with self._lock:
+                self._project_languages = None
         log.info(f"File system polling complete; {num_changes} change events sent to language servers.")
         return num_changes
 
@@ -326,10 +392,17 @@ class LanguageServerFileChangeNotifier:
             with LogTime("Initialising file change notifier (polling for baseline)"):
                 self.poll_and_notify()
 
+    def get_source_file_paths(self) -> list[str]:
+        """
+        :return: the paths, relative to the project root, of the source files found by the last poll
+        """
+        with self._freshness_lock:
+            return list(self._freshness_last_seen_mtimes or {})
+
     def poll_and_notify(self) -> int:
         """
         Detects source files that were changed, created or deleted on disk since the last call
-        and notifies every language server managed for this project via the LSP
+        and notifies every running language server of this project via the LSP
         ``workspace/didChangeWatchedFiles`` notification.
 
         This exists because Serena's own file and symbol tools notify the language server inline
@@ -382,7 +455,7 @@ class LanguageServerFileChangeNotifier:
         params: DidChangeWatchedFilesParams = {"changes": changes}
         created_paths = [rel_path for rel_path, change_type in events if change_type == FileChangeType.Created]
 
-        for ls in self._language_server_manager.iter_language_servers():
+        for ls in self._language_server_manager.iter_running_language_servers():
             # send the didChangeWatchedFiles notification to the language server
             try:
                 ls.server.notify.did_change_watched_files(params)

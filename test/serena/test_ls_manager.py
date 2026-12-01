@@ -1,45 +1,35 @@
 import subprocess
 import sys
+import threading
 import time
-from dataclasses import dataclass
-from unittest.mock import MagicMock
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 
 import psutil
 import pytest
 
-from serena.ls_manager import LanguageServerManager, LanguageServerManagerInitialisationError
-from solidlsp.ls_config import LanguageServerId
-
-
-def _pid_alive(pid: int) -> bool:
-    # Not `os.kill(pid, 0)`: that is a no-op liveness probe on POSIX, but on Windows
-    # `os.kill` has no signal-0 special case and falls through to `TerminateProcess(handle,
-    # 0)`, so the "check" can itself kill (or, if the pid was already recycled, terminate an
-    # unrelated process) instead of only reading process-table state.
-    return psutil.pid_exists(pid)
+from serena.config.serena_config import SerenaConfig
+from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, NoLanguageServerForFile
+from serena.ls_resolver import LanguageServerResolver
+from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
 
 
 class _FakeLanguageServer:
-    """Duck-typed stand-in for SolidLanguageServer: `from_languages` only calls
-    `.start()`/`.is_running()`/`.stop()` on it, never isinstance-checks the object.
+    """Duck-typed stand-in for SolidLanguageServer: the manager only calls
+    `.start()`/`.is_running()`/`.save_cache()`/`.stop()` on it, never isinstance-checks the object.
     """
 
-    def __init__(self, ls_id: LanguageServerId, should_fail: bool):
+    def __init__(self, ls_id: LanguageServerId, spawn_process: bool):
         self.ls_id = ls_id
-        self.should_fail = should_fail
+        self.spawn_process = spawn_process
         self.proc: subprocess.Popen | None = None
+        self.cache_saves = 0
         self._running = False
 
     def start(self) -> "_FakeLanguageServer":
-        # Mirrors SolidLanguageServer.start(): the OS subprocess is spawned as part of
-        # start(), a capability/initialize() check can still raise after that process is
-        # already running, and start() stops the process it just spawned before re-raising
-        # (see SolidLanguageServer.start).
-        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"])
-        if self.should_fail:
-            self._running = True
-            self.stop()
-            raise RuntimeError(f"simulated: capability assertion failed after initialize() ({self.ls_id.value})")
+        if self.spawn_process:
+            self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"])
         self._running = True
         return self
 
@@ -47,7 +37,7 @@ class _FakeLanguageServer:
         return self._running
 
     def save_cache(self) -> None:
-        pass
+        self.cache_saves += 1
 
     def simulate_exit_leaving_processes(self) -> None:
         """Reports the server as no longer running while its process stays alive, like the children of an exited launcher."""
@@ -64,14 +54,226 @@ class _FakeLanguageServer:
 
 
 class _FakeLanguageServerFactory:
-    def __init__(self, fail_ids: set[LanguageServerId]):
-        self.fail_ids = fail_ids
-        self.created: dict[LanguageServerId, _FakeLanguageServer] = {}
+    """Creates fake language servers whose starts can be made to fail or to wait for a gate."""
+
+    def __init__(self, spawn_process: bool = False) -> None:
+        self.spawn_process = spawn_process
+        self.failing: set[LanguageServerId] = set()
+        self.gate: threading.Event | None = None
+        self.start_began = threading.Event()
+        self.starts: Counter[LanguageServerId] = Counter()
+        self.created: list[_FakeLanguageServer] = []
 
     def create_language_server(self, ls_id: LanguageServerId) -> _FakeLanguageServer:
-        ls = _FakeLanguageServer(ls_id, should_fail=ls_id in self.fail_ids)
-        self.created[ls_id] = ls
+        self.starts[ls_id] += 1
+        self.start_began.set()
+        if self.gate is not None:
+            self.gate.wait(timeout=10)
+        if ls_id in self.failing:
+            raise RuntimeError(f"simulated: {ls_id.get_key()} cannot start")
+        ls = _FakeLanguageServer(ls_id, self.spawn_process)
+        self.created.append(ls)
         return ls
+
+
+@dataclass
+class _FakeStat:
+    st_mtime: float = 0.0
+
+
+class _FakeDirEntry:
+    def stat(self) -> _FakeStat:
+        return _FakeStat()
+
+
+@dataclass
+class _FakeSourceFile:
+    rel_path: str
+    dir_entry: _FakeDirEntry = field(default_factory=_FakeDirEntry)
+
+
+class _FakeProject:
+    """A project with the given files, of which the given ones are ignored."""
+
+    def __init__(self, files: list[str], ignored: set[str] | None = None) -> None:
+        self._files = files
+        self._ignored = ignored or set()
+
+    def gather_source_files(self) -> list[_FakeSourceFile]:
+        return [_FakeSourceFile(f) for f in self._files if f not in self._ignored]
+
+    def is_ignored_path(self, path: str) -> bool:
+        return path in self._ignored
+
+
+def _manager(factory: _FakeLanguageServerFactory, files: list[str] | None = None, ignored: set[str] | None = None) -> LanguageServerManager:
+    resolver = LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig())
+    project = _FakeProject(files or ["main.go", "flake.nix", "README.md", "app.py"], ignored)
+    return LanguageServerManager(resolver, factory, project)
+
+
+def _call_in_thread(fn) -> threading.Thread:
+    thread = threading.Thread(target=fn, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_a_file_is_served_by_the_server_its_name_resolves_to() -> None:
+    factory = _FakeLanguageServerFactory()
+    manager = _manager(factory)
+
+    assert manager.get_language_server("cmd/main.go").ls_id == LanguageServerId.GO
+    assert manager.get_language_server("flake.nix").ls_id == LanguageServerId.NIX
+    assert manager.get_language_server("cmd/other.go").ls_id == LanguageServerId.GO
+    assert factory.starts == {LanguageServerId.GO: 1, LanguageServerId.NIX: 1}
+
+
+def test_checking_whether_a_file_is_served_starts_no_server() -> None:
+    factory = _FakeLanguageServerFactory()
+    manager = _manager(factory)
+
+    assert manager.has_suitable_ls_for_file("main.go")
+    assert factory.starts == {}
+    assert manager.get_active_language_server_ids() == []
+
+
+@pytest.mark.parametrize("relative_path", ["README.md", "vendor/lib.go"])
+def test_a_file_no_server_serves_is_rejected(relative_path: str) -> None:
+    manager = _manager(_FakeLanguageServerFactory(), ignored={"vendor/lib.go"})
+
+    assert not manager.has_suitable_ls_for_file(relative_path)
+    with pytest.raises(NoLanguageServerForFile):
+        manager.get_language_server(relative_path)
+
+
+def test_callers_during_a_start_share_it_and_later_callers_reuse_it() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.gate = threading.Event()
+    manager = _manager(factory)
+    served: list[object] = []
+
+    callers = [_call_in_thread(lambda: served.append(manager.get_language_server("main.go"))) for _ in range(2)]
+    assert factory.start_began.wait(timeout=5)
+    factory.gate.set()
+    for caller in callers:
+        caller.join(timeout=5)
+    later = manager.get_language_server("main.go")
+
+    assert served == [later, later]
+    assert factory.starts == {LanguageServerId.GO: 1}
+
+
+def test_a_failed_start_fails_only_its_own_language() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.GO}
+    manager = _manager(factory)
+
+    with pytest.raises(LanguageServerStartFailed, match="cannot start"):
+        manager.get_language_server("main.go")
+
+    assert manager.get_language_server("flake.nix").ls_id == LanguageServerId.NIX
+
+
+def test_a_failed_start_is_retried_only_after_the_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(LanguageServerManager, "_RETRY_DELAY", 0.3)
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.GO}
+    manager = _manager(factory)
+    with pytest.raises(LanguageServerStartFailed):
+        manager.get_language_server("main.go")
+    factory.failing = set()
+
+    with pytest.raises(LanguageServerStartFailed, match="cannot start"):
+        manager.get_language_server("main.go")
+    assert factory.starts == {LanguageServerId.GO: 1}
+
+    time.sleep(0.35)
+    assert manager.get_language_server("main.go").ls_id == LanguageServerId.GO
+    assert factory.starts == {LanguageServerId.GO: 2}
+
+
+def test_a_restart_starts_a_failed_language_at_once() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.GO}
+    manager = _manager(factory)
+    with pytest.raises(LanguageServerStartFailed):
+        manager.get_language_server("main.go")
+    factory.failing = set()
+
+    restarted = manager.restart_language_server(LanguageServerId.GO)
+
+    assert manager.get_language_server("main.go") is restarted
+
+
+def test_project_wide_queries_cover_every_language_with_a_file_and_skip_failed_ones() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    manager = _manager(factory, files=["main.go", "flake.nix", "README.md", "app.py"])
+
+    served = {ls.ls_id for ls in manager.iter_project_language_servers()}
+
+    assert served == {LanguageServerId.GO, LanguageServerId.NIX}
+
+
+def test_a_start_in_progress_when_all_servers_stop_does_not_leave_its_server_running() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.gate = threading.Event()
+    manager = _manager(factory)
+    errors: list[Exception] = []
+
+    def call() -> None:
+        try:
+            manager.get_language_server("main.go")
+        except Exception as e:
+            errors.append(e)
+
+    caller = _call_in_thread(call)
+    assert factory.start_began.wait(timeout=5)
+    manager.stop_all()
+    factory.gate.set()
+    caller.join(timeout=5)
+
+    assert len(errors) == 1
+    assert not factory.created[0].is_running()
+
+
+@pytest.fixture
+def started_python_server() -> Iterator[tuple[LanguageServerManager, _FakeLanguageServerFactory]]:
+    factory = _FakeLanguageServerFactory()
+    manager = _manager(factory)
+    manager.get_language_server("app.py")
+    yield manager, factory
+
+
+def test_cache_is_saved_at_most_once_per_interval_after_tool_calls(started_python_server) -> None:
+    manager, factory = started_python_server
+
+    for _ in range(3):
+        manager.save_all_caches_if_due()
+
+    assert factory.created[0].cache_saves == 1
+
+
+def test_cache_is_saved_again_once_the_interval_has_passed(monkeypatch: pytest.MonkeyPatch, started_python_server) -> None:
+    monkeypatch.setattr(LanguageServerManager, "_CACHE_SAVE_INTERVAL", 0.05)
+    manager, factory = started_python_server
+    manager.save_all_caches_if_due()
+
+    time.sleep(0.1)
+    manager.save_all_caches_if_due()
+
+    assert factory.created[0].cache_saves == 2
+
+
+def test_restart_saves_the_cache_of_the_replaced_server(started_python_server) -> None:
+    manager, factory = started_python_server
+    manager.save_all_caches_if_due()
+    replaced_server = factory.created[0]
+    replaced_server.stop()
+
+    manager.restart_language_server(LanguageServerId.PYTHON)
+
+    assert replaced_server.cache_saves == 2
 
 
 @pytest.fixture
@@ -88,137 +290,49 @@ def _cleanup_leftover_pids():
             pass
 
 
-def test_from_languages_stops_process_of_server_that_raises_after_spawning(_cleanup_leftover_pids):
-    """End-to-end: a language server whose `start()` spawns its OS subprocess and then raises
-    (e.g. a capability assertion or an initialize() timeout firing after the process is
-    already up) must not leak that process, and a sibling that started successfully must be
-    stopped too since `from_languages` fails the whole batch. The failing server cleans up its
-    own process (SolidLanguageServer.start()); `from_languages` is responsible only for
-    stopping the siblings that succeeded.
-    """
-    ok_id = LanguageServerId("python")
-    failing_id = LanguageServerId("rust")
-    factory = _FakeLanguageServerFactory(fail_ids={failing_id})
-
-    with pytest.raises(LanguageServerManagerInitialisationError):
-        LanguageServerManager.from_languages([ok_id, failing_id], factory, project=None)
-
-    time.sleep(0.3)
-    pids = {ls_id: ls.proc.pid for ls_id, ls in factory.created.items() if ls.proc is not None}
-    _cleanup_leftover_pids.extend(pids.values())
-
-    assert set(pids) == {ok_id, failing_id}
-    assert not _pid_alive(pids[ok_id]), "the successfully-started server's process should be stopped"
-    assert not _pid_alive(pids[failing_id]), "the process spawned by the server that raised post-spawn must not leak"
-
-
-class _CacheSavingLanguageServer:
-    def __init__(self, ls_id: LanguageServerId):
-        self.ls_id = ls_id
-        self.cache_saves = 0
-        self._running = False
-
-    def start(self) -> "_CacheSavingLanguageServer":
-        self._running = True
-        return self
-
-    def is_running(self) -> bool:
-        return self._running
-
-    def stop(self, shutdown_timeout: float = 2.0) -> None:
-        self._running = False
-
-    def save_cache(self) -> None:
-        self.cache_saves += 1
-
-
-class _CacheSavingLanguageServerFactory:
-    def __init__(self) -> None:
-        self.created: list[_CacheSavingLanguageServer] = []
-
-    def create_language_server(self, ls_id: LanguageServerId) -> _CacheSavingLanguageServer:
-        ls = _CacheSavingLanguageServer(ls_id)
-        self.created.append(ls)
-        return ls
-
-
-class _ProjectWithoutFiles:
-    def gather_source_files(self) -> list:
-        return []
-
-
-def _manager_with_one_server() -> tuple[LanguageServerManager, _CacheSavingLanguageServerFactory]:
-    factory = _CacheSavingLanguageServerFactory()
-    manager = LanguageServerManager.from_languages([LanguageServerId("python")], factory, project=_ProjectWithoutFiles())
-    return manager, factory
-
-
-def test_cache_is_saved_at_most_once_per_interval_after_tool_calls() -> None:
-    manager, factory = _manager_with_one_server()
-
-    for _ in range(3):
-        manager.save_all_caches_if_due()
-
-    assert factory.created[0].cache_saves == 1
-
-
-def test_cache_is_saved_again_once_the_interval_has_passed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(LanguageServerManager, "_CACHE_SAVE_INTERVAL", 0.05)
-    manager, factory = _manager_with_one_server()
-    manager.save_all_caches_if_due()
-
-    time.sleep(0.1)
-    manager.save_all_caches_if_due()
-
-    assert factory.created[0].cache_saves == 2
-
-
-def test_restart_saves_the_cache_of_the_replaced_server() -> None:
-    manager, factory = _manager_with_one_server()
-    manager.save_all_caches_if_due()
-    replaced_server = factory.created[0]
-    replaced_server.stop()
-
-    manager.restart_language_server(LanguageServerId("python"))
-
-    assert replaced_server.cache_saves == 2
-
-
 @dataclass
 class _ManagerWithExitedServer:
     """A manager whose single language server is no longer running but still has a live process."""
 
     manager: LanguageServerManager
     factory: _FakeLanguageServerFactory
-    ls_id: LanguageServerId
     exited: _FakeLanguageServer
     exited_proc: subprocess.Popen
 
 
 @pytest.fixture
 def manager_with_exited_server(_cleanup_leftover_pids) -> _ManagerWithExitedServer:
-    ls_id = LanguageServerId("python")
-    factory = _FakeLanguageServerFactory(fail_ids=set())
-    manager = LanguageServerManager.from_languages([ls_id], factory, project=MagicMock())
-    exited = factory.created[ls_id]
-    assert exited.proc is not None
+    factory = _FakeLanguageServerFactory(spawn_process=True)
+    manager = _manager(factory)
+    exited = manager.get_language_server("app.py")
+    assert isinstance(exited, _FakeLanguageServer) and exited.proc is not None
     _cleanup_leftover_pids.append(exited.proc.pid)
     exited.simulate_exit_leaving_processes()
-    return _ManagerWithExitedServer(manager, factory, ls_id, exited, exited.proc)
+    return _ManagerWithExitedServer(manager, factory, exited, exited.proc)
 
 
-def test_restart_stops_previous_instance_whose_processes_outlive_it(manager_with_exited_server, _cleanup_leftover_pids):
+def test_a_server_that_exited_is_replaced_and_its_processes_released(manager_with_exited_server, _cleanup_leftover_pids):
     """A language server that is no longer running may still have processes alive (e.g. children of
-    an exited launcher); restarting it must release them rather than leak them.
+    an exited launcher); replacing it must release them rather than leak them.
     """
     m = manager_with_exited_server
 
-    m.manager.restart_language_server(m.ls_id)
+    replacement = m.manager.get_language_server("app.py")
 
-    restarted = m.factory.created[m.ls_id]
-    assert restarted is not m.exited
-    assert restarted.proc is not None
+    assert isinstance(replacement, _FakeLanguageServer) and replacement.proc is not None
+    _cleanup_leftover_pids.append(replacement.proc.pid)
+    assert replacement is not m.exited
+    assert m.exited_proc.poll() is not None, "the previous instance's surviving process should be stopped"
+
+
+def test_restart_stops_previous_instance_whose_processes_outlive_it(manager_with_exited_server, _cleanup_leftover_pids):
+    m = manager_with_exited_server
+
+    restarted = m.manager.restart_language_server(LanguageServerId.PYTHON)
+
+    assert isinstance(restarted, _FakeLanguageServer) and restarted.proc is not None
     _cleanup_leftover_pids.append(restarted.proc.pid)
+    assert restarted is not m.exited
     assert m.exited_proc.poll() is not None, "the previous instance's surviving process should be stopped"
 
 
@@ -227,13 +341,5 @@ def test_stop_all_releases_processes_of_exited_server_without_restarting_it(mana
 
     m.manager.stop_all()
 
-    assert m.factory.created[m.ls_id] is m.exited, "an exited server should not be restarted only to be stopped"
+    assert m.factory.created == [m.exited], "an exited server should not be restarted only to be stopped"
     assert m.exited_proc.poll() is not None, "the exited server's surviving process should be stopped"
-
-
-def test_remove_releases_processes_of_exited_server(manager_with_exited_server):
-    m = manager_with_exited_server
-
-    m.manager.remove_language_server(m.ls_id)
-
-    assert m.exited_proc.poll() is not None, "the removed server's surviving process should be stopped"

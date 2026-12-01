@@ -1678,25 +1678,6 @@ class SerenaAgent:
         """
         self.get_active_project_or_raise().create_language_server_manager()
 
-    def add_language_server(self, ls_id: LanguageServerIdLike) -> None:
-        """
-        Adds a new language server to the active project, spawning the respective language server and updating the project configuration.
-        The addition is scheduled via the agent's task executor and executed synchronously, i.e. the method returns
-        when the addition is complete.
-
-        :param ls_id: the language server to add
-        """
-        self.execute_task(lambda: self.get_active_project_or_raise().add_language_server(ls_id), name=f"AddLanguage:{ls_id.get_key()}")
-
-    def remove_language_server(self, ls_id: LanguageServerIdLike) -> None:
-        """
-        Removes a language server from the active project, shutting down the respective server and updating the project configuration.
-        The removal is scheduled via the agent's task executor and executed asynchronously.
-
-        :param ls_id: the language to remove
-        """
-        self.issue_task(lambda: self.get_active_project_or_raise().remove_language_server(ls_id), name=f"RemoveLanguage:{ls_id.get_key()}")
-
     def get_tool(self, tool_class: type[TTool]) -> TTool:
         return cast(TTool, self._all_tools[tool_class])
 

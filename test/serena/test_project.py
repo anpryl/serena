@@ -422,13 +422,6 @@ class TestMergeLsSpecificSettings:
     def test_warning_is_emitted_when_creating_the_language_server_manager(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from serena import project as project_module
-
-        monkeypatch.setattr(
-            project_module.LanguageServerManager,
-            "from_languages",
-            classmethod(lambda cls, *args, **kwargs: object()),
-        )
         serena_config = SerenaConfig(
             gui_log_window=False,
             web_dashboard=False,

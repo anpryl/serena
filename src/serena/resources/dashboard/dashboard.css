@@ -1420,85 +1420,6 @@ code, pre, kbd, samp,
     flex-wrap: wrap;
 }
 
-/* Filterable combobox (used in Add Language modal) */
-.combobox {
-    position: relative;
-}
-
-.combobox-input {
-    padding-right: 28px;
-}
-
-.combobox-caret {
-    position: absolute;
-    top: 50%;
-    right: var(--space-3);
-    transform: translateY(-50%);
-    color: var(--text-muted);
-    font-size: 12px;
-    pointer-events: none;
-    transition: transform 0.15s ease, color 0.15s ease;
-}
-
-.combobox.open .combobox-caret {
-    color: var(--text-primary);
-    transform: translateY(-50%) rotate(180deg);
-}
-
-.combobox-options {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 0;
-    right: 0;
-    margin: 0;
-    padding: var(--space-1) 0;
-    list-style: none;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-radius: var(--border-radius-sm);
-    box-shadow: var(--shadow-elevated);
-    max-height: 240px;
-    overflow-y: auto;
-    z-index: 20;
-}
-
-.combobox-options li {
-    padding: 6px var(--space-3);
-    color: var(--text-primary);
-    cursor: pointer;
-    font-size: 14px;
-    line-height: 1.4;
-    transition: background-color 0.1s ease;
-}
-
-.combobox-options li.no-match {
-    color: var(--text-muted);
-    font-style: italic;
-    cursor: default;
-}
-
-.combobox-options li:hover:not(.no-match),
-.combobox-options li.highlighted:not(.no-match) {
-    background-color: var(--btn-secondary-hover);
-}
-
-.combobox-options li.highlighted:not(.no-match) {
-    color: var(--text-primary);
-}
-
-.combobox-options li mark {
-    background: transparent;
-    color: var(--btn-primary);
-    font-weight: 600;
-}
-
-.combobox-empty {
-    margin-top: var(--space-2);
-    color: var(--text-muted);
-    font-style: italic;
-    font-size: 13px;
-}
-
 .section-header-row {
     display: flex;
     justify-content: space-between;
@@ -1541,34 +1462,6 @@ code, pre, kbd, samp,
     font-weight: 500;
 }
 
-.language-badge.removable {
-    padding-right: 28px;
-}
-
-.language-remove {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    width: 18px;
-    height: 18px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(255, 68, 68, 0.1);
-    border-radius: 3px;
-    cursor: pointer;
-    color: #ff4444;
-    font-size: 14px;
-    font-weight: bold;
-    line-height: 1;
-    transition: all 0.2s;
-}
-
-.language-remove:hover {
-    background: rgba(255, 68, 68, 0.2);
-    transform: scale(1.1);
-}
-
 .language-add-btn {
     padding: 6px 12px;
     font-size: 13px;
@@ -1608,13 +1501,6 @@ code, pre, kbd, samp,
     background: var(--border-color);
     border-color: var(--btn-primary);
     color: var(--btn-primary);
-}
-
-.language-spinner {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 6px 12px;
 }
 
 .spinner {

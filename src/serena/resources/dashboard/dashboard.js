@@ -322,12 +322,10 @@ class Dashboard {
         this.jetbrainsMode = false;
         this.activeProjectName = null;
         this.projectTrustTooltip = null;
-        this.languageToRemove = null;
         this.currentMemoryName = null;
         this.originalMemoryContent = null;
         this.memoryContentDirty = false;
         this.memoryToDelete = null;
-        this.isAddingLanguage = false;
         this.waitingForConfigPollingResult = false;
         this.waitingForExecutionsPollingResult = false;
         this.originalSerenaConfigContent = null;
@@ -368,21 +366,6 @@ class Dashboard {
         this.$availableToolsDisplay = $('#available-tools-display');
         this.$availableModesDisplay = $('#available-modes-display');
         this.$availableContextsDisplay = $('#available-contexts-display');
-        this.$addLanguageModal = $('#add-language-modal');
-        this.$modalLanguageSelect = $('#modal-language-select');
-        this.$modalLanguageCombobox = $('#modal-language-combobox');
-        this.$modalLanguageOptions = $('#modal-language-options');
-        this.$modalLanguageEmpty = $('#modal-language-empty');
-        this.modalLanguageAvailable = [];
-        this.$modalProjectName = $('#modal-project-name');
-        this.$modalAddBtn = $('#modal-add-btn');
-        this.$modalCancelBtn = $('#modal-cancel-btn');
-        this.$modalClose = $('.modal-close');
-        this.$removeLanguageModal = $('#remove-language-modal');
-        this.$removeLanguageName = $('#remove-language-name');
-        this.$removeModalOkBtn = $('#remove-modal-ok-btn');
-        this.$removeModalCancelBtn = $('#remove-modal-cancel-btn');
-        this.$modalCloseRemove = $('.modal-close-remove');
         this.$editMemoryModal = $('#edit-memory-modal');
         this.$editMemoryName = $('#edit-memory-name');
         this.$editMemoryRenameBtn = $('#edit-memory-rename-btn');
@@ -437,13 +420,6 @@ class Dashboard {
         this.$themeToggle.click(this.toggleTheme.bind(this));
         this.$refreshStats.click(this.loadStats.bind(this));
         this.$clearStats.click(this.clearStats.bind(this));
-        this.$modalAddBtn.click(this.addLanguageFromModal.bind(this));
-        this.$modalCancelBtn.click(this.closeLanguageModal.bind(this));
-        this.$modalClose.click(this.closeLanguageModal.bind(this));
-        this.bindLanguageCombobox();
-        this.$removeModalOkBtn.click(this.confirmRemoveLanguageOk.bind(this));
-        this.$removeModalCancelBtn.click(this.closeRemoveLanguageModal.bind(this));
-        this.$modalCloseRemove.click(this.closeRemoveLanguageModal.bind(this));
         this.$editMemorySaveBtn.click(this.saveMemoryFromModal.bind(this));
         this.$editMemoryCancelBtn.click(this.closeEditMemoryModal.bind(this));
         this.$modalCloseEditMemory.click(this.closeEditMemoryModal.bind(this));
@@ -495,18 +471,6 @@ class Dashboard {
         });
 
         // Close modals when clicking outside
-        this.$addLanguageModal.click(function (e) {
-            if ($(e.target).hasClass('modal')) {
-                self.closeLanguageModal();
-            }
-        });
-
-        this.$removeLanguageModal.click(function (e) {
-            if ($(e.target).hasClass('modal')) {
-                self.closeRemoveLanguageModal();
-            }
-        });
-
         this.$editMemoryModal.click(function (e) {
             if ($(e.target).hasClass('modal')) {
                 self.closeEditMemoryModal();
@@ -550,11 +514,7 @@ class Dashboard {
         // Add ESC key handler for closing modals
         $(document).keydown(function (e) {
             if (e.key === 'Escape' || e.keyCode === 27) {
-                if (self.$addLanguageModal.is(':visible')) {
-                    self.closeLanguageModal();
-                } else if (self.$removeLanguageModal.is(':visible')) {
-                    self.closeRemoveLanguageModal();
-                } else if (self.$editMemoryModal.is(':visible')) {
+                if (self.$editMemoryModal.is(':visible')) {
                     self.closeEditMemoryModal();
                 } else if (self.$deleteMemoryModal.is(':visible')) {
                     self.closeDeleteMemoryModal();
@@ -759,34 +719,16 @@ class Dashboard {
             html += '<div class="config-value">' + config.language_backend + '</div>';
 
             if (!this.jetbrainsMode) {
-                html += '<div class="config-label">Language Servers:</div>';
+                html += '<div class="config-label">Running Language Servers:</div>';
                 html += '<div class="config-value">';
                 if (config.languages && config.languages.length > 0) {
                     html += '<div class="languages-container">';
-                    config.languages.forEach(function (language, index) {
-                        const isRemovable = config.languages.length > 1;
-                        html += '<div class="language-badge' + (isRemovable ? ' removable' : '') + '">';
-                        html += language;
-                        if (isRemovable) {
-                            html += '<span class="language-remove" data-language="' + language + '">&times;</span>';
-                        }
-                        html += '</div>';
+                    config.languages.forEach(function (language) {
+                        html += '<div class="language-badge">' + language + '</div>';
                     });
-                    // Add the "Add Language" button inline with language badges (only if active project exists)
-                    if (config.active_project && config.active_project.name) {
-                        // TODO: address after refactoring, it's not awesome to keep depending on state
-                        if (this.isAddingLanguage) {
-                            html += '<div id="add-language-spinner" class="language-spinner">';
-                        } else {
-                            html += '<button id="add-language-btn" class="btn language-add-btn">+ Add</button>';
-                            html += '<div id="add-language-spinner" class="language-spinner" style="display:none;">';
-                        }
-                        html += '<div class="spinner"></div>';
-                        html += '</div>';
-                    }
                     html += '</div>';
                 } else {
-                    html += 'N/A';
+                    html += 'none yet; each starts when a file needs it';
                 }
                 html += '</div>';
             }
@@ -893,20 +835,10 @@ class Dashboard {
                 this.projectTrustTooltip = new DashboardTooltip(trustIndicator, document.getElementById('project-trust-tooltip'));
             }
 
-            // Attach event handlers for the dynamically created add language button
-            $('#add-language-btn').click(this.openLanguageModal.bind(this));
-
             // Attach event handler for edit serena config button
             $('#edit-serena-config-btn').click(this.openEditSerenaConfigModal.bind(this));
 
-            // Attach event handlers for language remove buttons
             const self = this;
-            $('.language-remove').click(function (e) {
-                e.preventDefault();
-                e.stopPropagation();
-                const language = $(this).data('language');
-                self.confirmRemoveLanguage(language);
-            });
 
             // Attach event handlers for memory items
             $('.memory-item').click(function (e) {
@@ -1846,267 +1778,6 @@ class Dashboard {
             }
             this.tokensChart.update();
         }
-    }
-
-    // ===== Language Management Methods =====
-
-    confirmRemoveLanguage(language) {
-        // Store the language to remove
-        this.languageToRemove = language;
-
-        // Set language name in modal
-        this.$removeLanguageName.text(language);
-
-        // Show modal
-        this.$removeLanguageModal.fadeIn(200);
-    }
-
-    closeRemoveLanguageModal() {
-        this.$removeLanguageModal.fadeOut(200);
-        this.languageToRemove = null;
-    }
-
-    confirmRemoveLanguageOk() {
-        if (this.languageToRemove) {
-            this.removeLanguage(this.languageToRemove);
-            this.closeRemoveLanguageModal();
-        }
-    }
-
-    removeLanguage(language) {
-        const self = this;
-
-        $.ajax({
-            url: '/remove_language', type: 'POST', contentType: 'application/json', data: JSON.stringify({
-                language: language
-            }), success: function (response) {
-                if (response.status === 'success') {
-                    // Reload config to show updated language list
-                    self.loadConfigOverview();
-                } else {
-                    alert('Error removing language ' + language + ": " + response.message);
-                }
-            }, error: function (xhr, status, error) {
-                console.error('Error removing language:', error);
-                alert('Error removing language: ' + (xhr.responseJSON ? xhr.responseJSON.message : error));
-            }
-        });
-    }
-
-    openLanguageModal() {
-        // Set project name in modal
-        this.$modalProjectName.text(this.activeProjectName || 'Unknown');
-
-        // Load available languages into modal dropdown
-        this.loadAvailableLanguages();
-
-        // Show modal
-        this.$addLanguageModal.fadeIn(200);
-    }
-
-    closeLanguageModal() {
-        this.$addLanguageModal.fadeOut(200);
-        this.closeLanguageDropdown();
-        this.$modalLanguageSelect.val('');
-        this.$modalLanguageOptions.empty();
-        this.modalLanguageAvailable = [];
-        this.$modalAddBtn.prop('disabled', false).text('Add Language');
-    }
-
-    loadAvailableLanguages() {
-        let self = this;
-        $.ajax({
-            url: '/get_available_languages', type: 'GET', success: function (response) {
-                const languages = (response.languages || []).slice().sort();
-                self.modalLanguageAvailable = languages;
-                self.$modalLanguageSelect.val('');
-
-                if (languages.length === 0) {
-                    self.$modalLanguageOptions.empty().hide();
-                    self.$modalLanguageEmpty.show();
-                    self.$modalLanguageSelect.prop('disabled', true).attr('placeholder', 'No languages available');
-                    self.$modalAddBtn.prop('disabled', true);
-                } else {
-                    self.$modalLanguageEmpty.hide();
-                    self.$modalLanguageSelect.prop('disabled', false).attr('placeholder', 'Type to filter…');
-                    self.renderLanguageOptions('');
-                    self.$modalAddBtn.prop('disabled', false);
-                }
-            }, error: function (xhr, status, error) {
-                console.error('Error loading available languages:', error);
-            }
-        });
-    }
-
-    renderLanguageOptions(filter) {
-        const self = this;
-        const needle = (filter || '').toLowerCase();
-        const matches = this.modalLanguageAvailable.filter(function (lang) {
-            return lang.toLowerCase().includes(needle);
-        });
-
-        this.$modalLanguageOptions.empty();
-        if (matches.length === 0) {
-            this.$modalLanguageOptions.append(
-                $('<li class="no-match"></li>').text('No matches')
-            );
-        } else {
-            matches.forEach(function (lang, idx) {
-                let label = lang;
-                if (needle) {
-                    const i = lang.toLowerCase().indexOf(needle);
-                    if (i !== -1) {
-                        const before = lang.slice(0, i);
-                        const hit = lang.slice(i, i + needle.length);
-                        const after = lang.slice(i + needle.length);
-                        label = $('<span></span>')
-                            .append(document.createTextNode(before))
-                            .append($('<mark></mark>').text(hit))
-                            .append(document.createTextNode(after))
-                            .html();
-                    }
-                }
-                const $li = $('<li role="option"></li>')
-                    .attr('data-value', lang)
-                    .html(label);
-                if (idx === 0) {
-                    $li.addClass('highlighted');
-                }
-                $li.on('mousedown', function (e) {
-                    e.preventDefault(); // keep input focus
-                    self.selectLanguage(lang);
-                });
-                self.$modalLanguageOptions.append($li);
-            });
-        }
-    }
-
-    openLanguageDropdown() {
-        if (this.modalLanguageAvailable.length === 0) return;
-        this.renderLanguageOptions(this.$modalLanguageSelect.val());
-        this.$modalLanguageOptions.show();
-        this.$modalLanguageCombobox.addClass('open');
-    }
-
-    closeLanguageDropdown() {
-        this.$modalLanguageOptions.hide();
-        this.$modalLanguageCombobox.removeClass('open');
-    }
-
-    selectLanguage(lang) {
-        this.$modalLanguageSelect.val(lang);
-        this.closeLanguageDropdown();
-    }
-
-    moveLanguageHighlight(delta) {
-        const $items = this.$modalLanguageOptions.find('li:not(.no-match)');
-        if ($items.length === 0) return;
-        let idx = $items.index($items.filter('.highlighted'));
-        idx = (idx + delta + $items.length) % $items.length;
-        $items.removeClass('highlighted');
-        const $target = $items.eq(idx).addClass('highlighted');
-        const target = $target[0];
-        if (target && target.scrollIntoView) {
-            target.scrollIntoView({ block: 'nearest' });
-        }
-    }
-
-    bindLanguageCombobox() {
-        const self = this;
-        this.$modalLanguageSelect
-            .off('focus.combobox click.combobox input.combobox keydown.combobox')
-            .on('focus.combobox click.combobox', function () { self.openLanguageDropdown(); })
-            .on('input.combobox', function () {
-                self.renderLanguageOptions(self.$modalLanguageSelect.val());
-                self.openLanguageDropdown();
-            })
-            .on('keydown.combobox', function (e) {
-                const key = e.key;
-                if (key === 'ArrowDown') {
-                    e.preventDefault();
-                    if (self.$modalLanguageOptions.is(':visible')) {
-                        self.moveLanguageHighlight(1);
-                    } else {
-                        self.openLanguageDropdown();
-                    }
-                } else if (key === 'ArrowUp') {
-                    e.preventDefault();
-                    self.moveLanguageHighlight(-1);
-                } else if (key === 'Enter') {
-                    const $hl = self.$modalLanguageOptions.find('li.highlighted:not(.no-match)');
-                    if ($hl.length) {
-                        e.preventDefault();
-                        self.selectLanguage($hl.attr('data-value'));
-                    }
-                } else if (key === 'Escape') {
-                    if (self.$modalLanguageOptions.is(':visible')) {
-                        e.stopPropagation(); // don't close the modal
-                        self.closeLanguageDropdown();
-                    }
-                }
-            });
-
-        this.$modalLanguageCombobox
-            .off('click.caret')
-            .on('click.caret', '.combobox-caret', function () {
-                self.$modalLanguageSelect.trigger('focus');
-                self.openLanguageDropdown();
-            });
-
-        $(document).off('mousedown.langCombobox').on('mousedown.langCombobox', function (e) {
-            if (!self.$modalLanguageCombobox.is(':visible')) return;
-            if (!$.contains(self.$modalLanguageCombobox[0], e.target)) {
-                self.closeLanguageDropdown();
-            }
-        });
-    }
-
-    addLanguageFromModal() {
-        const typed = (this.$modalLanguageSelect.val() || '').trim();
-        const matched = this.modalLanguageAvailable.find(function (l) {
-            return l.toLowerCase() === typed.toLowerCase();
-        });
-        if (!matched) {
-            alert(typed
-                ? 'Unknown language: ' + typed + '. Pick one from the dropdown.'
-                : 'No language selected.');
-            return;
-        }
-        const selectedLanguage = matched;
-
-        const self = this;
-
-        // Close modal immediately
-        self.closeLanguageModal();
-
-        // Hide the inline add language button and show spinner
-        $('#add-language-btn').hide();
-        $('#add-language-spinner').show();
-        self.isAddingLanguage = true;
-
-        $.ajax({
-            url: '/add_language', type: 'POST', contentType: 'application/json', data: JSON.stringify({
-                language: selectedLanguage
-            }), success: function (response) {
-                if (response.status === 'success') {
-                    console.log("Language added successfully");
-                } else {
-                    alert('Error adding language ' + selectedLanguage + ": " + response.message);
-                    // Restore button visibility on error
-                    $('#add-language-btn').show();
-                    $('#add-language-spinner').hide();
-                }
-            }, error: function (xhr, status, error) {
-                console.error('Error adding language:', error);
-                alert('Error adding language: ' + (xhr.responseJSON ? xhr.responseJSON.message : error));
-                // Restore button visibility on error
-                $('#add-language-btn').show();
-                $('#add-language-spinner').hide();
-            }, complete: function () {
-                self.isAddingLanguage = false;
-                self.loadConfigOverview();
-            }
-        });
     }
 
     // ===== Memory Editing Methods =====

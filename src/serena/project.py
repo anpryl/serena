@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -18,12 +19,13 @@ from serena.config.serena_config import (
 )
 from serena.language_backend import LanguageBackend
 from serena.ls_manager import LanguageServerFactory, LanguageServerManager
+from serena.ls_resolver import LanguageServerResolver
 from serena.memories.memory_manager import MemoryManager
 from serena.util.file_proxy import FileCollection, FileProxy
 from serena.util.file_system import GitignoreParser, ScanResult, dir_entry_from_path, match_path, walk_dir_entries
 from serena.util.text_utils import MatchedConsecutiveLines, search_files
 from solidlsp import SolidLanguageServer
-from solidlsp.ls_config import LanguageServerIdLike
+from solidlsp.ls_config import LanguageServerRegistry
 
 if TYPE_CHECKING:
     from serena.agent import SerenaAgent
@@ -169,6 +171,14 @@ class Project(ToStringMixin):
     @property
     def project_name(self) -> str:
         return self.project_config.project_name
+
+    @cached_property
+    def language_server_resolver(self) -> LanguageServerResolver:
+        """
+        The resolver that chooses the language server for a file of the project, with the priorities that the global
+        configuration has when it is first used
+        """
+        return LanguageServerResolver(LanguageServerRegistry.get_instance(), self.serena_config)
 
     @property
     def language_backend(self) -> LanguageBackend:
@@ -668,7 +678,8 @@ class Project(ToStringMixin):
 
     def create_language_server_manager(self) -> LanguageServerManager:
         """
-        Creates the language server manager for the project, starting one language server per configured programming language.
+        Creates the language server manager for the project, stopping the language servers of the previous one.
+        No language server runs until a file needs it.
 
         :return: the language server manager, which is also stored in the project instance
         """
@@ -717,7 +728,7 @@ class Project(ToStringMixin):
                 trace_lsp_communication=self.serena_config.trace_lsp_communication,
                 is_project_trusted=is_trusted,
             )
-            self.language_server_manager = LanguageServerManager.from_languages(self.project_config.language_servers, factory, self)
+            self.language_server_manager = LanguageServerManager(self.language_server_resolver, factory, self)
             return self.language_server_manager
         except Exception as e:
             self._language_server_manager_init_error = e
@@ -748,51 +759,6 @@ class Project(ToStringMixin):
             )
             raise Exception(msg.build())
         return self.language_server_manager
-
-    def add_language_server(self, ls_id: LanguageServerIdLike) -> None:
-        """
-        Adds a new language server to the project configuration, starting the corresponding
-        server instance if the LS manager is active.
-        The project configuration is saved to disk after adding the language.
-
-        :param ls_id: the language server to add
-        """
-        if ls_id in self.project_config.language_servers:
-            log.info(f"Language server {ls_id.get_key()} is already present in the project configuration.")
-            return
-
-        # start the language server (if the LS manager is active)
-        if self.language_server_manager is None:
-            log.info("Language server manager is not active; skipping language server startup for the new language.")
-        else:
-            log.info("Adding and starting the language server '%s' ...", ls_id.get_key())
-            self.language_server_manager.add_language_server(ls_id)
-
-        # update the project configuration
-        self.project_config.language_servers.append(ls_id)
-        self.save_config()
-
-    def remove_language_server(self, ls_id: LanguageServerIdLike) -> None:
-        """
-        Removes a language server from the project configuration, stopping the corresponding
-        server instance if the LS manager is active.
-        The project configuration is saved to disk after removing the language.
-
-        :param ls_id: the language server to remove
-        """
-        if ls_id not in self.project_config.language_servers:
-            log.info(f"Language {ls_id.get_key()} is not present in the project configuration.")
-            return
-        # update the project configuration
-        self.project_config.language_servers.remove(ls_id)
-        self.save_config()
-
-        # stop the language server (if the LS manager is active)
-        if self.language_server_manager is None:
-            log.info("Language server manager is not active; skipping language server shutdown for the removed language.")
-        else:
-            log.info("Removing and stopping the language server for language %s ...", ls_id.get_key())
-            self.language_server_manager.remove_language_server(ls_id)
 
     def ls_sync_file_system_changes(self) -> int:
         """

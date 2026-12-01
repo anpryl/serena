@@ -73,8 +73,8 @@ _THREAD_DRIVER_SRC = textwrap.dedent(
 
     marker = sys.argv[1]
 
-    # Mirrors LanguageServerManager.from_languages's StartLSThread: the real code path spawns one
-    # Thread per language server, that thread calls language_server.start() (-> ._start(), where
+    # Mirrors LanguageServerManager._start: the real code path starts each language server in a
+    # Thread of its own, that thread calls language_server.start() (-> ._start(), where
     # the process is actually launched), and the thread then simply returns -- terminating almost
     # immediately after Popen() returns, not on the process's main thread.
     def start_language_server():

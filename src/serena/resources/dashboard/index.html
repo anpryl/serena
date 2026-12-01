@@ -253,49 +253,6 @@
         </div>
     </div>
 
-    <!-- Add Language Modal -->
-    <div id="add-language-modal" class="modal" style="display:none">
-        <div class="modal-content">
-            <span class="modal-close">&times;</span>
-            <h3>Add Language</h3>
-            <p id="modal-project-info" class="modal-info">
-                Adding a language to serena config of project <strong id="modal-project-name"></strong>.
-            </p>
-            <p class="modal-hint">
-                Note that this may download some dependencies needed for the language server and then start it,
-                it may take a few seconds before the LS is responsive.
-            </p>
-            <div class="modal-field">
-                <label for="modal-language-select">Select Language:</label>
-                <div class="combobox" id="modal-language-combobox">
-                    <input type="text" id="modal-language-select" class="modal-input combobox-input"
-                           placeholder="Type to filter…" autocomplete="off" spellcheck="false">
-                    <span class="combobox-caret" aria-hidden="true">▾</span>
-                    <ul id="modal-language-options" class="combobox-options" role="listbox" style="display:none"></ul>
-                    <div id="modal-language-empty" class="combobox-empty" style="display:none">No languages available to add</div>
-                </div>
-            </div>
-            <div class="modal-actions">
-                <button id="modal-cancel-btn" class="btn btn-secondary">Cancel</button>
-                <button id="modal-add-btn" class="btn">Add Language</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Remove Language Confirmation Modal -->
-    <div id="remove-language-modal" class="modal" style="display:none">
-        <div class="modal-content">
-            <span class="modal-close modal-close-remove">&times;</span>
-            <p class="modal-prompt">
-                Remove language <strong id="remove-language-name"></strong> from configuration?
-            </p>
-            <div class="modal-actions">
-                <button id="remove-modal-cancel-btn" class="btn btn-secondary">Cancel</button>
-                <button id="remove-modal-ok-btn" class="btn">OK</button>
-            </div>
-        </div>
-    </div>
-
     <!-- Edit Memory Modal -->
     <div id="edit-memory-modal" class="modal" style="display:none">
         <div class="modal-content modal-content-large">

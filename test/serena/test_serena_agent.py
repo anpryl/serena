@@ -867,6 +867,8 @@ def serena_agent(request: pytest.FixtureRequest, serena_config) -> Iterator[Sere
 
     project_name = f"test_repo_{language}"
 
+    # serve the repository's files by the language under test, also where another server would be chosen by default
+    serena_config.ls_priorities = {language.get_key(): 10}
     agent = SerenaAgent(project=project_name, serena_config=serena_config)
 
     # wait for agent to be ready

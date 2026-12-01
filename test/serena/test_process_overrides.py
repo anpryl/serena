@@ -148,7 +148,6 @@ class TestUntrusted:
         from serena import project as project_module
 
         monkeypatch.setattr(project_module, "LanguageServerFactory", record_factory)
-        monkeypatch.setattr(project_module.LanguageServerManager, "from_languages", classmethod(lambda cls, *a, **k: object()))
         project.create_language_server_manager()
 
         applied = "ls_path" in (captured["ls_specific_settings"].get("python") or {})  # type: ignore[attr-defined]

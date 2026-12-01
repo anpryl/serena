@@ -20,6 +20,8 @@ pytestmark = pytest.mark.vue
 @pytest.fixture(scope="module")
 def vue_agent() -> Iterator[SerenaAgent]:
     config = create_default_serena_config()
+    # serve the TypeScript files of the Vue project by the Vue language server, which knows their .vue importers
+    config.ls_priorities = {LanguageServerId.VUE.get_key(): 3}
     project = Project(
         project_root=str(get_repo_path(LanguageServerId.VUE)),
         project_config=ProjectConfig(project_name="vue_implementations", language_servers=[LanguageServerId.VUE]),

@@ -45,8 +45,9 @@ class LSPLanguageBackend(LanguageBackend):
 
     @override
     def get_project_activation_statement(self, project: "Project") -> str:
-        language_servers_str = ", ".join([ls.get_key() for ls in project.project_config.language_servers])
-        return f"Active language servers: {language_servers_str}.\n"
+        ls_manager = project.language_server_manager
+        running = [ls_id.get_key() for ls_id in ls_manager.get_active_language_server_ids()] if ls_manager is not None else []
+        return f"Language servers start per file type when a file needs one; running: {', '.join(running) or 'none'}.\n"
 
     @override
     def get_config_overview_statement(self, project: "Project") -> str:
@@ -62,13 +63,7 @@ class LSPLanguageBackend(LanguageBackend):
 
     @override
     def is_source_file(self, abs_path: str, project: "Project") -> bool:
-        is_file_in_supported_languages = False
-        for language in project.project_config.language_servers:
-            fn_matcher = language.get_source_fn_matcher()
-            if fn_matcher.is_relevant_filename(abs_path):
-                is_file_in_supported_languages = True
-                break
-        return is_file_in_supported_languages
+        return project.language_server_resolver.resolve(abs_path) is not None
 
     @override
     def is_external_path(self, relative_path: str) -> bool:

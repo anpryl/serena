@@ -64,7 +64,7 @@ class FileSystemSyncTestCase:
                 return symbol_names
         else:
             ls_manager = agent.get_active_project_or_raise().get_language_server_manager_or_raise()
-            ls = next(iter(ls_manager.iter_language_servers()))
+            ls = ls_manager.get_language_server(self._TARGET_FILE)
             document_symbols = ls.request_document_symbols(self._TARGET_FILE).get_all_symbols_and_roots()
             target = next((s for s in document_symbols[0] if s.get("name") == self._TARGET_SYMBOL), None)
             assert target is not None and "selectionRange" in target, f"{self._TARGET_SYMBOL} not found in {self._TARGET_FILE}"
@@ -166,7 +166,7 @@ class SymbolPositionStaleAfterExternalEditTestCase:
             project = agent.get_active_project_or_raise()
             ls_manager = project.language_server_manager
             assert ls_manager is not None
-            ls = next(iter(ls_manager.iter_language_servers()))
+            ls = ls_manager.get_language_server(self._TARGET_FILE)
             tool = agent.get_tool(FindSymbolTool)
 
             # Hold the file's buffer open across the external edit, mirroring the state left
@@ -212,7 +212,7 @@ def test_new_csharp_file_is_folded_into_compilation(tmp_path):
 
     with agent_for_project_context(LanguageServerId.CSHARP, str(repo_root)) as agent:
         project = agent.get_active_project_or_raise()
-        ls = next(iter(agent.get_language_server_manager_or_raise().iter_language_servers()))
+        ls = agent.get_language_server_manager_or_raise().get_language_server(new_file_rel)
 
         new_file_abs.write_text(
             "using TestProject.Models;\n\n"
