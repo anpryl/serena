@@ -31,6 +31,7 @@ class Renderer(Generic[T], ABC):
         self,
         result: str,
         shortened_result_factories: list[Callable[[], str]] | None = None,
+        reserved_chars: int = 0,
     ) -> str:
         """Limit the length of the result string, optionally trying progressively shorter versions.
 
@@ -38,10 +39,13 @@ class Renderer(Generic[T], ABC):
         :param max_answer_chars: maximum allowed characters. -1 means use the default from config.
         :param shortened_result_factories: optional list of closures, each producing a progressively shorter
             version of the result. They are tried in order until one fits within ``max_answer_chars``.
+        :param reserved_chars: the number of characters of the limit reserved for text that is appended to the result
         :return: the result string, potentially replaced by a shortened version
         """
         return TextOutputUtils.limit_length(
-            result=result, max_answer_chars=self._get_max_answer_chars(), shortened_result_factories=shortened_result_factories
+            result=result,
+            max_answer_chars=max(self._get_max_answer_chars() - reserved_chars, 1),
+            shortened_result_factories=shortened_result_factories,
         )
 
     def _get_max_answer_chars(self) -> int:

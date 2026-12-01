@@ -105,6 +105,7 @@ class _FakeLanguageServerFactory:
     def __init__(self, spawn_process: bool = False) -> None:
         self.spawn_process = spawn_process
         self.failing: set[LanguageServerId] = set()
+        self.failure_detail = ""
         self.gate: threading.Event | None = None
         self.start_gate: threading.Event | None = None
         self.start_began = threading.Event()
@@ -118,7 +119,7 @@ class _FakeLanguageServerFactory:
         if self.gate is not None:
             self.gate.wait(timeout=10)
         if ls_id in self.failing:
-            raise RuntimeError(f"simulated: {ls_id.get_key()} cannot start")
+            raise RuntimeError(f"simulated: {ls_id.get_key()} cannot start{self.failure_detail}")
         ls = _FakeLanguageServer(ls_id, self.spawn_process, self.project_files)
         ls.start_gate = self.start_gate
         self.created.append(ls)
@@ -362,6 +363,23 @@ def test_a_project_wide_search_with_too_many_matches_names_each_language_it_did_
     for error in (too_many.value, ambiguous.value):
         assert "main_fn" in str(error)
         assert "python failed to start: simulated: python cannot start" in str(error)
+
+
+def test_a_long_start_error_of_a_skipped_language_keeps_a_search_result_within_its_length_limit() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    factory.failure_detail = " with params: " + "{'rootUri': 'file:///project'}, " * 100 + "\nTraceback:\n" + "  frame\n" * 100
+    project = _project(factory, files=[f"module{i}.go" for i in range(30)] + ["app.py"])
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    agent.serena_config.default_max_tool_answer_chars = 10000
+
+    for max_answer_chars in range(1000, 3000, 100):
+        rendered = LspApi(agent).find_symbol("_fn", substring_matching=True, max_answer_chars=max_answer_chars).represent()
+
+        assert len(rendered) <= max_answer_chars
+        assert "python failed to start: simulated: python cannot start" in rendered
+        assert "starts it again on the first call in" in rendered
 
 
 def test_project_wide_queries_cover_a_language_whose_first_file_was_created_after_the_last_poll() -> None:

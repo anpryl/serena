@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from time import perf_counter
-from typing import Any, Generic, Literal, NotRequired, Self, TypedDict, TypeVar
+from typing import Any, ClassVar, Generic, Literal, NotRequired, Self, TypedDict, TypeVar
 
 from sensai.util.string import ToStringMixin
 
@@ -595,12 +595,15 @@ class SkippedLanguage:
     """
     error: str
     """
-    the error of the failed start
+    the first line of the error of the failed start, shortened to at most `_MAX_ERROR_LENGTH` characters, as the error
+    of some language servers quotes their whole initialization request
     """
     retry_in: float
     """
     the time, in seconds, until a call starts the language server again
     """
+
+    _MAX_ERROR_LENGTH: ClassVar[int] = 200
 
     @classmethod
     def of(cls, failure: LanguageServerStartFailed) -> Self:
@@ -608,7 +611,10 @@ class SkippedLanguage:
         :param failure: the failed start of the language server
         :return: the skipped language of the failed start
         """
-        return cls(language=failure.ls_id.get_key(), error=str(failure.cause), retry_in=failure.retry_in)
+        error = next((line.strip() for line in str(failure.cause).splitlines() if line.strip()), type(failure.cause).__name__)
+        if len(error) > cls._MAX_ERROR_LENGTH:
+            error = error[: cls._MAX_ERROR_LENGTH - 3] + "..."
+        return cls(language=failure.ls_id.get_key(), error=error, retry_in=failure.retry_in)
 
     def describe(self) -> str:
         """
