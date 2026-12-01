@@ -26,8 +26,8 @@ class DenoLanguageServer(SolidLanguageServer):
     global namespace.
 
     This server overlaps the TypeScript server on file extensions and is therefore
-    marked experimental: it is not auto-detected and must be selected explicitly via
-    ``languages: [deno]`` in ``project.yml``.
+    marked experimental: it serves files only when ``ls_priorities`` in the global configuration
+    gives it a priority above typescript's, e.g. ``ls_priorities: {deno: 3}``.
     """
 
     @classmethod

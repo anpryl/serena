@@ -49,7 +49,7 @@ Some of the configurable settings include:
   * logging settings
   * the set of trusted project paths
   * advanced settings specific to individual language servers (see [below](ls-specific-settings))
-  * priorities of language servers, which affect auto-detection 
+  * priorities of language servers (`ls_priorities`), which decide the language server for each file 
 
 The global configuration settings apply to all projects.
 Some of the settings it contains can, however, be *extended* or *overridden* in project-specific settings, contexts and modes.
@@ -397,8 +397,9 @@ Supported settings:
 
 Serena uses `@angular/language-server` (`ngserver`) for the `angular` language key, orchestrated together with a
 companion `typescript-language-server` (with `@angular/language-service` loaded as a tsserver plugin) and a
-companion `vscode-html-language-server` for `.html` `documentSymbol`. This is an **experimental** language and
-must be explicitly listed in `project.yml`; it is not auto-detected.
+companion `vscode-html-language-server` for `.html` `documentSymbol`. This is an **experimental** language with
+priority 0: it serves no file until `ls_priorities` in the global configuration gives it a priority above
+typescript's (2), e.g. `ls_priorities: {angular: 3}`.
 
 **Project requirements:**
 
@@ -406,8 +407,8 @@ must be explicitly listed in `project.yml`; it is not auto-detected.
   or in a workspace root above it for monorepo layouts). Without it, `ngserver` reports every file as "not in an
   Angular project" and template-aware features silently return empty.
 - A `tsconfig.json` must be reachable at or above any opened `.ts` file.
-- Do **not** also list `typescript` or `html` in `languages` when `angular` is active — Angular subsumes both
-  for `.ts` / `.html` files. SCSS is **not** subsumed; list `scss` separately if needed.
+- With that priority, Angular serves `.ts` / `.html` files in place of `typescript` and `html`. SCSS is **not**
+  subsumed; give `scss` a priority as well if needed.
 
 Supported settings:
 
@@ -765,7 +766,7 @@ ls_specific_settings:
 #### HTML
 
 Serena uses `vscode-html-language-server` from Microsoft's `vscode-langservers-extracted` npm package for the
-`html` language key. **Experimental** — must be explicitly listed in `project.yml`; not auto-detected. The HTML
+`html` language key. **Experimental** — serves no file until `ls_priorities` in the global configuration gives it a positive priority. The HTML
 LSP returns in-file element / id symbols via `documentSymbol`; cross-file `definition` / `references` are not
 meaningful for HTML and are not exposed.
 
@@ -923,7 +924,7 @@ Supported settings:
 
 #### EmmyLua Analyzer
 
-The experimental Rust-based EmmyLua Analyzer backend is selected explicitly with `language: lua_emmylua`. Serena uses the `emmylua_ls` executable configured via `ls_path`; if none is configured, it downloads the pinned release for the current platform and verifies its SHA-256 checksum.
+The experimental Rust-based EmmyLua Analyzer backend has priority 0, so it serves no file until `ls_priorities` in the global configuration gives it a priority above the default Lua server's (2). Serena uses the `emmylua_ls` executable configured via `ls_path`; if none is configured, it downloads the pinned release for the current platform and verifies its SHA-256 checksum.
 
 Supported settings under `ls_specific_settings.lua_emmylua`:
 
@@ -932,11 +933,11 @@ Supported settings under `ls_specific_settings.lua_emmylua`:
 | `ls_path` | managed download | Override the `emmylua_ls` executable path. |
 | `emmylua_ls_version` | `0.25.1` | Select the EmmyLua Analyzer release to download. The default release is checksum-verified; custom release versions should be used only when the release asset is trusted. |
 
-Example:
+Example (global configuration, `serena_config.yml`):
 
 ```yaml
-languages:
-  - name: lua_emmylua
+ls_priorities:
+  lua_emmylua: 3
 ls_specific_settings:
   lua_emmylua:
     ls_path: /opt/emmylua_ls
@@ -1193,11 +1194,12 @@ Supported settings:
 
 ##### BasedPyright (`python_basedpyright`)
 
-To use [BasedPyright](https://github.com/DetachHead/basedpyright), select its separate experimental
-language key:
+To use [BasedPyright](https://github.com/DetachHead/basedpyright), give its experimental language
+key a priority above the default Python server's (2) in the global configuration (`serena_config.yml`):
 
 ```yaml
-languages: [python_basedpyright]
+ls_priorities:
+  python_basedpyright: 3
 ls_specific_settings:
   python_basedpyright:
     basedpyright_version: "1.39.9"
@@ -1271,7 +1273,7 @@ Supported settings:
 #### SCSS / Sass / CSS
 
 Serena uses [`some-sass-language-server`](https://github.com/wkillerud/some-sass) for the `scss` language key.
-**Experimental** — must be explicitly listed in `project.yml`; not auto-detected. Some Sass was chosen over the
+**Experimental** — serves no file until `ls_priorities` in the global configuration gives it a positive priority. Some Sass was chosen over the
 generic `vscode-css-language-server` because it provides full workspace-wide `@use` / `@forward` go-to-definition
 and find-references for variables, mixins, functions, and placeholders.
 

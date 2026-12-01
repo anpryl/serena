@@ -36,14 +36,9 @@ No additional configuration is needed for version detection.
    - Confirm **"Use Language Server"** is checked.
    - Confirm the port is **6008** (the default).
 
-3. Add `gdscript` to the `languages` list in your project's Serena configuration:
-   ```yaml
-   # .serena/project.yml
-   languages:
-     - gdscript
-   ```
-
-4. Start Serena in your project root. Serena will connect to the already-running Godot editor automatically.
+3. Start Serena in your project root. Serena picks the GDScript language server for `.gd` and `.gdscript` files
+   and connects to the already-running Godot editor the first time a tool needs one of those files; there is nothing
+   to configure.
 
 ---
 ## Using Serena with GDScript

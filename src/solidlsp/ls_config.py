@@ -273,22 +273,22 @@ class LanguageServerId(Enum):
     """Fatou language server for Julia (instead of LanguageServer.jl, which is the default)."""
     MARKDOWN = "markdown"
     """Marksman language server for Markdown (experimental).
-    Must be explicitly specified as the main language, not auto-detected.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority.
     This is an edge case primarily useful when working on documentation-heavy projects.
     """
     LATEX = "latex"
     """texlab language server for LaTeX/BibTeX (experimental).
-    Must be explicitly specified as the main language, not auto-detected.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority.
     Provides sectioning-hierarchy document symbols plus label/citation definitions and references.
     """
     YAML = "yaml"
     """YAML language server (experimental).
-    Must be explicitly specified as the main language, not auto-detected.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority.
     """
     JSON = "json"
     """JSON language server using vscode-json-languageserver (experimental).
     Provides document symbol navigation and hover for JSON files.
-    Must be explicitly specified as the main language, not auto-detected.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority.
     Requires Node.js and npm.
     """
     TOML = "toml"
@@ -315,13 +315,13 @@ class LanguageServerId(Enum):
     ANSIBLE = "ansible"
     """Ansible language server (experimental) using @ansible/ansible-language-server.
     Supports .yaml and .yml files (same extensions as YAML, hence experimental).
-    Must be explicitly specified in project.yml. Requires Node.js and npm.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority. Requires Node.js and npm.
     Requires ``ansible`` in PATH for full functionality.
     """
     HTML = "html"
     """HTML language server (experimental) using vscode-html-language-server from
     Microsoft's vscode-langservers-extracted npm package. Supports *.html and *.htm files.
-    Must be explicitly specified in project.yml. Requires Node.js and npm.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority. Requires Node.js and npm.
     Note: HTML LSP provides in-file element/id symbols only; cross-file references
     are not meaningful for HTML. Also used as a companion server by Angular LS for
     plain HTML documentSymbol support.
@@ -329,7 +329,7 @@ class LanguageServerId(Enum):
     SCSS = "scss"
     """SCSS / Sass / CSS language server (experimental) using some-sass-language-server
     (https://github.com/wkillerud/some-sass). Handles *.scss, *.sass, and *.css.
-    Must be explicitly specified in project.yml. Requires Node.js and npm.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority. Requires Node.js and npm.
     Provides full @use/@forward workspace navigation across SCSS files; CSS support
     relies on the same vscode-css-languageservice engine and is enabled at startup
     via the somesass.css.* feature toggles (which default to off upstream).
@@ -341,22 +341,22 @@ class LanguageServerId(Enum):
     @if/@for blocks, etc.) and provides type-aware navigation between templates and
     component classes — which the plain HTML and TypeScript LSPs cannot.
     Requires Node.js, npm, and a valid Angular workspace (angular.json or Nx project.json
-    at the repository root). When activated, do not also enable typescript or html in
-    project.yml — Angular LS supersedes both for Angular projects.
-    Must be explicitly specified in project.yml.
+    at the repository root). Given the highest priority, it serves .ts and .html files in place of
+    typescript and html — Angular LS supersedes both for Angular projects.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority.
     """
     DENO = "deno"
     """Deno's built-in language server (``deno lsp``) for Deno TypeScript/JavaScript projects.
     Understands Deno module resolution (``npm:`` / ``jsr:`` / ``https:`` imports) and the
     ``Deno.*`` globals, which the plain typescript-language-server does not. Overlaps the
     TypeScript server on file extensions (.ts/.tsx/.js/.jsx/.mts/.cts/.mjs/.cjs), so it is
-    experimental and must be explicitly specified via ``languages: [deno]`` in project.yml;
-    do not also enable typescript for the same files. Requires the ``deno`` CLI on PATH.
+    experimental and serves files only when ``ls_priorities`` in the global configuration gives it
+    a priority above typescript's, e.g. ``ls_priorities: {deno: 3}``. Requires the ``deno`` CLI on PATH.
     """
     GRAPHQL = "graphql"
     """GraphQL language server (experimental) using graphql-language-service-cli
     (https://github.com/graphql/graphql-language-service). Supports *.graphql and *.gql files.
-    Must be explicitly specified in project.yml. Requires Node.js and npm.
+    Serves no file unless ``ls_priorities`` in the global configuration gives it the highest priority. Requires Node.js and npm.
     Requires a graphql-config file (.graphqlrc.yml / graphql.config.{yml,yaml,json}) at the
     repository root that points at the schema. If the server cannot use one -- there is none, or
     it fails to load -- its caches never initialize and *all* features return empty results,
@@ -442,7 +442,7 @@ class LanguageServerId(Enum):
         :return: priority of the language for breaking ties between languages; higher is more important.
         """
         # experimental, secondary and non-programming languages have the lowest priority
-        # (Serena will not auto-enable them, and they will only be used if explicitly requested by the user)
+        # (they serve no file unless the user configures a priority for them)
         if self.is_experimental() or self.is_secondary() or not self.is_programming_language():
             return 0
         # We assign lower priority to languages that are supersets of others, such that
@@ -1071,12 +1071,11 @@ class ExternalLanguageServerId(LanguageServerIdLike):
 
     def get_priority(self) -> int:
         """
-        Gets the priority of the language server for determining which languages are considered for
-        auto-detection and for breaking ties between languages.
-        Specifically, 0 used for experimentaL/secondary/non-programming languages, which are not
-        considered for auto-detection and only used if explicitly requested by the user.
-        1 used for superset languages, which are considered for auto-detection but have lower priority than regular languages
-        (such that they will be selected only if the match a greater number of files than the other language).
+        Gets the default priority of the language server, which decides which server serves a file that several
+        servers accept (the highest wins; ``ls_priorities`` in the global configuration overrides it).
+        Specifically, 0 used for experimental/secondary/non-programming languages, which serve no file
+        unless their priority is configured.
+        1 used for superset languages, which serve only the files that no regular language accepts.
         2 used for regular languages.
 
         :return: the priority (higher is more important)
