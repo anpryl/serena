@@ -185,6 +185,10 @@ class BashLanguageServer(SolidLanguageServer):
                 os.chmod(binary_path, current | 0o111)
 
         def create_launch_command_env(self) -> dict[str, str]:
+            # a server configured via ls_path or ls_base_cmd is not Serena's installation, so it finds its own
+            # ShellCheck (on PATH) rather than the managed one, which is never installed in that case
+            if self._get_custom_base_command() is not None:
+                return {}
             bash_language_server_version = self._custom_settings.get("bash_language_server_version", DEFAULT_BASH_LANGUAGE_SERVER_VERSION)
             bash_ls_dir = self._resolve_bash_ls_dir(bash_language_server_version)
             managed_bin_dir = os.path.join(bash_ls_dir, "node_modules", ".bin")
