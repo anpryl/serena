@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -165,9 +166,17 @@ def _project(
     files: list[str] | None = None,
     ignored: set[str] | None = None,
     resolver: LanguageServerResolver | None = None,
+    project_root: Path | None = None,
 ) -> _FakeProject:
+    """
+    :param project_root: the folder in which the project's directories exist on disk, for queries within a directory
+    """
     resolver = resolver or LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig())
     project = _FakeProject(files if files is not None else ["main.go", "flake.nix", "README.md", "app.py"], ignored)
+    if project_root is not None:
+        project.project_root = str(project_root)
+        for rel_path in project.files:
+            (project_root / rel_path).parent.mkdir(parents=True, exist_ok=True)
     factory.project_files = project.files
     project.language_server_manager = LanguageServerManager(resolver, factory, project)
     return project
@@ -367,16 +376,27 @@ def test_a_language_found_by_a_poll_during_a_project_wide_query_is_covered_by_la
 
 
 @pytest.mark.parametrize("within_relative_path", [None, "web"])
-def test_a_project_wide_query_takes_a_file_only_from_the_server_it_resolves_to(within_relative_path: str | None) -> None:
+def test_a_project_wide_query_takes_a_file_only_from_the_server_it_resolves_to(tmp_path: Path, within_relative_path: str | None) -> None:
     # the Vue server also accepts .ts files, which resolve to the TypeScript server
     factory = _FakeLanguageServerFactory()
-    project = _project(factory, files=["web/greeting.ts", "web/App.vue"])
+    project = _project(factory, files=["web/greeting.ts", "web/App.vue"], project_root=tmp_path)
     retriever = LanguageServerSymbolRetriever(cast(Project, project))
 
     symbols = retriever.find("greeting_fn", within_relative_path=within_relative_path)
 
     assert {ls.ls_id for ls in factory.created} == {LanguageServerId.TYPESCRIPT, LanguageServerId.VUE}
     assert [symbol.relative_path for symbol in symbols] == ["web/greeting.ts"]
+
+
+def test_a_query_within_a_directory_that_does_not_exist_or_is_ignored_fails(tmp_path: Path) -> None:
+    factory = _FakeLanguageServerFactory()
+    project = _project(factory, files=["cmd/main.go", "vendor/lib.go"], ignored={"vendor"}, project_root=tmp_path)
+    retriever = LanguageServerSymbolRetriever(cast(Project, project))
+
+    with pytest.raises(FileNotFoundError):
+        retriever.find("main_fn", within_relative_path="missing")
+    with pytest.raises(ValueError, match="ignored"):
+        retriever.find("lib_fn", within_relative_path="vendor")
 
 
 def test_a_query_within_a_directory_starts_only_the_languages_of_its_files() -> None:

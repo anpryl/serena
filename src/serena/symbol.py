@@ -808,6 +808,12 @@ class LanguageServerSymbolRetriever:
             lang_server = self._ls_manager.get_language_server(within_relative_path)
             symbol_roots_by_server = [lang_server.request_full_symbol_tree(within_relative_path=within_relative_path)]
         else:
+            # checked here, as a directory without source files is not passed to any language server
+            if within_relative_path:
+                if not os.path.exists(os.path.join(self.project.project_root, within_relative_path)):
+                    raise FileNotFoundError(f"File or directory not found: {within_relative_path}")
+                if self.project.is_ignored_path(within_relative_path):
+                    raise ValueError(f"Explicitly requested symbols in '{within_relative_path}' while the path is ignored")
             project_language_servers = self._ls_manager.get_project_language_servers(within_relative_path or None)
             symbols.skipped_languages.extend(project_language_servers.skipped)
             # each server contributes the files resolved to it only, as several servers may accept the same file
