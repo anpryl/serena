@@ -123,10 +123,16 @@ class TerraformLS(SolidLanguageServer):
     def _setup_runtime_dependencies(cls, solidlsp_settings: SolidLSPSettings) -> str:
         """
         Setup runtime dependencies for terraform-ls.
-        Downloads and installs terraform-ls if not already present.
+        Downloads and installs terraform-ls if not already present, unless the `ls_path` setting names an external
+        terraform-ls executable.
         """
         cls._ensure_tf_command_available()
         terraform_settings = solidlsp_settings.get_ls_specific_settings(LanguageServerId.TERRAFORM)
+
+        # an external terraform-ls replaces the managed download
+        ls_path = terraform_settings.get("ls_path")
+        if ls_path is not None:
+            return ls_path
         terraform_ls_version = terraform_settings.get("terraform_ls_version", DEFAULT_TERRAFORM_LS_VERSION)
         platform_id = PlatformUtils.get_platform_id()
         deps = RuntimeDependencyCollection(
