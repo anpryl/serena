@@ -1,5 +1,6 @@
 import concurrent.futures
 import os
+import pickle
 import subprocess
 import sys
 import threading
@@ -328,6 +329,19 @@ def test_a_project_wide_search_names_each_language_it_did_not_search_with_its_st
         assert statement is not None
         assert "python failed to start: simulated: python cannot start" in statement
         assert "starts it again on the first call in" in statement
+
+
+def test_a_search_result_that_skipped_a_language_survives_a_pickle_round_trip() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "app.py"])
+    found = LanguageServerSymbolRetriever(cast(Project, project)).find("main_fn")
+
+    restored = pickle.loads(pickle.dumps(found))
+
+    assert [s.get_name_path() for s in restored] == [s.get_name_path() for s in found] == ["main_fn"]
+    assert restored.describe_skipped_languages() == found.describe_skipped_languages()
+    assert "simulated: python cannot start" in (restored.describe_skipped_languages() or "")
 
 
 def test_project_wide_queries_cover_a_language_whose_first_file_was_created_after_the_last_poll() -> None:

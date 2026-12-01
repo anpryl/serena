@@ -582,6 +582,44 @@ class ReferenceInLanguageServerSymbol(ToStringMixin):
         return self.symbol.location.relative_path
 
 
+@dataclass(frozen=True)
+class SkippedLanguage:
+    """
+    A language whose files a search did not cover, as its language server failed to start. Holds plain data only,
+    such that search results remain picklable.
+    """
+
+    language: str
+    """
+    the key of the language server
+    """
+    error: str
+    """
+    the error of the failed start
+    """
+    retry_in: float
+    """
+    the time, in seconds, until a call starts the language server again
+    """
+
+    @classmethod
+    def of(cls, failure: LanguageServerStartFailed) -> Self:
+        """
+        :param failure: the failed start of the language server
+        :return: the skipped language of the failed start
+        """
+        return cls(language=failure.ls_id.get_key(), error=str(failure.cause), retry_in=failure.retry_in)
+
+    def describe(self) -> str:
+        """
+        :return: a statement naming the language, the error of its language server's start, and when it is retried
+        """
+        return (
+            f"The language server {self.language} failed to start: {self.error}; "
+            f"Serena starts it again on the first call in {self.retry_in:.0f} s."
+        )
+
+
 class FoundSymbols(list[LanguageServerSymbol]):
     """
     The symbols found by a search, together with the languages the search could not cover.
@@ -589,9 +627,9 @@ class FoundSymbols(list[LanguageServerSymbol]):
 
     def __init__(self) -> None:
         super().__init__()
-        self.skipped_languages: list[LanguageServerStartFailed] = []
+        self.skipped_languages: list[SkippedLanguage] = []
         """
-        the failed starts of the languages whose files were not searched
+        the languages whose files were not searched
         """
 
     def describe_skipped_languages(self) -> str | None:
@@ -601,8 +639,11 @@ class FoundSymbols(list[LanguageServerSymbol]):
         """
         if not self.skipped_languages:
             return None
-        lines = [f"Not searched: the files of {len(self.skipped_languages)} language(s), whose language servers failed to start."]
-        lines.extend(f"- {failure}" for failure in self.skipped_languages)
+        lines = [
+            f"Not searched: the files of {len(self.skipped_languages)} language(s), whose language servers failed to start; "
+            "restarting the language servers starts them at once."
+        ]
+        lines.extend(f"- {skipped.describe()}" for skipped in self.skipped_languages)
         return "\n".join(lines)
 
 
@@ -815,7 +856,7 @@ class LanguageServerSymbolRetriever:
                 if self.project.is_ignored_path(within_relative_path):
                     raise ValueError(f"Explicitly requested symbols in '{within_relative_path}' while the path is ignored")
             project_language_servers = self._ls_manager.get_project_language_servers(within_relative_path or None)
-            symbols.skipped_languages.extend(project_language_servers.skipped)
+            symbols.skipped_languages.extend(SkippedLanguage.of(failure) for failure in project_language_servers.skipped)
             # each server contributes the files resolved to it only, as several servers may accept the same file
             symbol_roots_by_server = [
                 lang_server.request_full_symbol_tree(

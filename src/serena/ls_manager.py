@@ -54,6 +54,8 @@ class LanguageServerStartFailed(Exception):
             f"Serena starts it again on the first call in {retry_in:.0f} s, or at once when the language server is restarted."
         )
         self.ls_id = ls_id
+        self.cause = cause
+        self.retry_in = retry_in
 
 
 @dataclass(frozen=True)
