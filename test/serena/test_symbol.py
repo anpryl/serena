@@ -276,6 +276,16 @@ def _make_mock_symbols(count: int, *, relative_path: str = "test_repo/services.p
     return symbols
 
 
+def _create_retriever_with_running_server(project: Project, relative_path: str = "test_repo/services.py") -> LanguageServerSymbolRetriever:
+    """
+    :return: a symbol retriever for the project, whose language server for the given file was started by a symbol query
+        on the file, as info is requested only from running language servers
+    """
+    symbol_retriever = LanguageServerSymbolRetriever(project)
+    symbol_retriever.find("UserService", within_relative_path=relative_path)
+    return symbol_retriever
+
+
 @pytest.mark.python
 class TestHoverBudget:
     """Tests for symbol_info_budget time budget behavior."""
@@ -287,7 +297,7 @@ class TestHoverBudget:
         project_with_ls.serena_config.symbol_info_budget = 10.0
         project_with_ls.project_config.symbol_info_budget = 10.0
 
-        symbol_retriever = LanguageServerSymbolRetriever(project_with_ls)
+        symbol_retriever = _create_retriever_with_running_server(project_with_ls)
 
         # Track _request_info calls
         call_count = 0
@@ -315,7 +325,7 @@ class TestHoverBudget:
         project_with_ls.serena_config.symbol_info_budget = 0.1
         project_with_ls.project_config.symbol_info_budget = 0.1
 
-        symbol_retriever = LanguageServerSymbolRetriever(project_with_ls)
+        symbol_retriever = _create_retriever_with_running_server(project_with_ls)
 
         # Track _request_info calls and simulate 0.05s per call
         call_count = 0
@@ -359,7 +369,7 @@ class TestHoverBudget:
         project_with_ls.serena_config.symbol_info_budget = 0.0
         project_with_ls.project_config.symbol_info_budget = 0.0
 
-        symbol_retriever = LanguageServerSymbolRetriever(project_with_ls)
+        symbol_retriever = _create_retriever_with_running_server(project_with_ls)
 
         # Track _request_info calls
         call_count = 0
@@ -387,7 +397,7 @@ class TestHoverBudget:
         project_with_ls.project_config.symbol_info_budget = 0.05
         project_with_ls.serena_config.symbol_info_budget = 10.0
 
-        symbol_retriever = LanguageServerSymbolRetriever(project_with_ls)
+        symbol_retriever = _create_retriever_with_running_server(project_with_ls)
 
         # Track _request_info calls and simulate time
         call_count = 0
@@ -425,7 +435,7 @@ class TestHoverBudget:
         project_with_ls.project_config.symbol_info_budget = None
         project_with_ls.serena_config.symbol_info_budget = 10.0
 
-        symbol_retriever = LanguageServerSymbolRetriever(project_with_ls)
+        symbol_retriever = _create_retriever_with_running_server(project_with_ls)
 
         # Track _request_info calls
         call_count = 0
