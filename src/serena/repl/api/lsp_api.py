@@ -294,18 +294,20 @@ class LspDiagnostics(RepresentableViaRenderer):
 
     grouped: GroupedDiagnostics
 
-    def __init__(self, grouped: GroupedDiagnostics, renderer: "LspDiagnosticsRenderer"):
+    def __init__(self, grouped: GroupedDiagnostics, renderer: "LspDiagnosticsRenderer", incompleteness_note: str | None = None):
         """
         :param grouped: the grouped diagnostics
         :param renderer: the renderer to use for representing the diagnostics
+        :param incompleteness_note: a statement of what the search for the diagnosed symbol did not cover, if anything
         """
         super().__init__(renderer)
         self.grouped = grouped
+        self.incompleteness_note_ = incompleteness_note
 
 
 class LspDiagnosticsRenderer(Renderer[LspDiagnostics]):
     def render(self, obj: LspDiagnostics) -> str:
-        return self._limit_length(self._to_json(obj.grouped.get_dict()))
+        return self._limit_length(self._to_json(obj.grouped.get_dict()), note=obj.incompleteness_note_)
 
 
 def _is_not_low_level(symbol: LanguageServerSymbol) -> bool:
@@ -385,8 +387,10 @@ class LspApi(FacadeApi):
     def _parse_kinds(kinds: Sequence[int]) -> Sequence[SymbolKind] | None:
         return [SymbolKind(k) for k in kinds] if kinds else None
 
-    def _create_diagnostics(self, grouped: GroupedDiagnostics, max_answer_chars: int) -> LspDiagnostics:
-        return LspDiagnostics(grouped, LspDiagnosticsRenderer(self._agent, max_answer_chars))
+    def _create_diagnostics(
+        self, grouped: GroupedDiagnostics, max_answer_chars: int, incompleteness_note: str | None = None
+    ) -> LspDiagnostics:
+        return LspDiagnostics(grouped, LspDiagnosticsRenderer(self._agent, max_answer_chars), incompleteness_note)
 
     # language server management
 
@@ -750,9 +754,10 @@ class LspApi(FacadeApi):
         self._get_project().ls_sync_file_system_changes()
 
         symbol_retriever = self._create_symbol_retriever()
-        diagnostics_by_symbol = symbol_retriever.get_symbol_diagnostics(
-            name_path=name_path,
-            reference_file=reference_file or None,
+        symbols = symbol_retriever.find(name_path, substring_matching=False, within_relative_path=reference_file or None)
+        symbol = symbols.get_unique(name_path, include_relative_path=bool(reference_file))
+        diagnostics_by_symbol = symbol_retriever.get_symbol_diagnostics_by_location(
+            symbol.location,
             check_symbol_references=check_symbol_references,
             min_severity=min_severity,
         )
@@ -765,7 +770,7 @@ class LspApi(FacadeApi):
             for diagnostic in diagnostics:
                 grouped_diagnostics.add(relative_path, symbol.get_name_path(), diagnostic)
 
-        return self._create_diagnostics(grouped_diagnostics, max_answer_chars)
+        return self._create_diagnostics(grouped_diagnostics, max_answer_chars, incompleteness_note=symbols.describe_skipped_languages())
 
     # edit operations
 

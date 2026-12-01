@@ -58,11 +58,30 @@ class _FakeLanguageServer:
                 continue
             stem = os.path.splitext(os.path.basename(rel_path))[0]
             location = {"relativePath": rel_path, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}
-            function: dict[str, Any] = {"name": f"{stem}_fn", "kind": SymbolKind.Function, "location": location, "children": []}
+            function: dict[str, Any] = {
+                "name": f"{stem}_fn",
+                "kind": SymbolKind.Function,
+                "location": location,
+                "selectionRange": location["range"],
+                "children": [],
+            }
             file_symbol = {"name": stem, "kind": SymbolKind.File, "location": location, "children": [function]}
             function["parent"] = file_symbol
             file_symbols.append(file_symbol)
         return file_symbols
+
+    def request_document_symbols(self, relative_path: str) -> SimpleNamespace:
+        file_symbols = [s for s in self.request_full_symbol_tree() if s["location"]["relativePath"] == relative_path]
+        return SimpleNamespace(
+            iter_symbols=lambda: iter([s for file_symbol in file_symbols for s in (file_symbol, *file_symbol["children"])])
+        )
+
+    def request_text_document_diagnostics(
+        self, relative_file_path: str, start_line: int = 0, end_line: int = -1, min_severity: int = 4
+    ) -> list[dict]:
+        """Returns one warning on the first line of each file."""
+        location_range = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+        return [{"severity": 2, "message": f"{self.ls_id.get_key()} warning in {relative_file_path}", "range": location_range}]
 
     @contextmanager
     def open_file(self, relative_path: str) -> Iterator[None]:
@@ -167,6 +186,9 @@ class _FakeProject:
     def get_language_server_manager_or_raise(self) -> LanguageServerManager:
         assert self.language_server_manager is not None
         return self.language_server_manager
+
+    def ls_sync_file_system_changes(self) -> None:
+        pass
 
 
 def _project(
@@ -349,6 +371,20 @@ def test_a_search_result_that_skipped_a_language_survives_a_pickle_round_trip() 
     assert [s.get_name_path() for s in restored] == [s.get_name_path() for s in found] == ["main_fn"]
     assert restored.describe_skipped_languages() == found.describe_skipped_languages()
     assert "simulated: python cannot start" in (restored.describe_skipped_languages() or "")
+
+
+def test_the_diagnostics_of_a_symbol_found_project_wide_name_each_language_that_was_not_searched() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "app.py"])
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    agent.serena_config.default_max_tool_answer_chars = 10000
+
+    rendered = LspApi(agent).get_diagnostics_for_symbol("main_fn").represent()
+
+    assert "go warning in main.go" in rendered
+    assert "python failed to start: simulated: python cannot start" in rendered
 
 
 def test_a_skipped_language_is_named_with_the_reason_its_language_server_failed_a_request_while_starting() -> None:

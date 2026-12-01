@@ -666,6 +666,31 @@ class FoundSymbols(list[LanguageServerSymbol]):
         skipped_languages = self.describe_skipped_languages()
         return statement if skipped_languages is None else f"{statement}\n{skipped_languages}"
 
+    def get_unique(self, name_path_pattern: str, include_relative_path: bool) -> LanguageServerSymbol:
+        """
+        :param name_path_pattern: the name path pattern the symbols were found with
+        :param include_relative_path: whether the error listing several matches names the files of the matches
+        :return: the only symbol found or, among several, the only one whose name path is the pattern itself
+        :raises ValueError: if no symbol was found, or several symbols without a single exact match
+        """
+        if len(self) == 1:
+            return self[0]
+        elif len(self) == 0:
+            raise ValueError(self.append_skipped_languages(f"No symbol matching '{name_path_pattern}' found"))
+        else:
+            # There are multiple candidates.
+            # If only one of the candidates has the given pattern as its exact name path, return that one
+            exact_matches = [s for s in self if s.get_name_path() == name_path_pattern]
+            if len(exact_matches) == 1:
+                return exact_matches[0]
+            # otherwise, raise an error
+            raise ValueError(
+                self.append_skipped_languages(
+                    f"Found multiple {len(self)} symbols matching '{name_path_pattern}'. "
+                    "They are: \n" + json.dumps([s.to_dict(kind=True, relative_path=include_relative_path) for s in self], indent=2)
+                )
+            )
+
 
 class LanguageServerSymbolRetriever:
     def __init__(self, project: Project) -> None:
@@ -909,24 +934,7 @@ class LanguageServerSymbolRetriever:
             substring_matching=substring_matching,
             within_relative_path=within_relative_path,
         )
-        if len(symbol_candidates) == 1:
-            return symbol_candidates[0]
-        elif len(symbol_candidates) == 0:
-            raise ValueError(symbol_candidates.append_skipped_languages(f"No symbol matching '{name_path_pattern}' found"))
-        else:
-            # There are multiple candidates.
-            # If only one of the candidates has the given pattern as its exact name path, return that one
-            exact_matches = [s for s in symbol_candidates if s.get_name_path() == name_path_pattern]
-            if len(exact_matches) == 1:
-                return exact_matches[0]
-            # otherwise, raise an error
-            include_rel_path = within_relative_path is not None
-            raise ValueError(
-                symbol_candidates.append_skipped_languages(
-                    f"Found multiple {len(symbol_candidates)} symbols matching '{name_path_pattern}'. "
-                    "They are: \n" + json.dumps([s.to_dict(kind=True, relative_path=include_rel_path) for s in symbol_candidates], indent=2)
-                )
-            )
+        return symbol_candidates.get_unique(name_path_pattern, include_relative_path=within_relative_path is not None)
 
     def find_by_location(
         self, location: LanguageServerSymbolLocation, language_server: SolidLanguageServer | None = None
@@ -1196,29 +1204,6 @@ class LanguageServerSymbolRetriever:
             end_line=end_line,
             min_severity=min_severity,
             language_server=language_server,
-        )
-
-    def get_symbol_diagnostics(
-        self,
-        name_path: str,
-        reference_file: str | None = None,
-        check_symbol_references: bool = False,
-        min_severity: int = 4,
-    ) -> dict[LanguageServerSymbol, list[ls_types.Diagnostic]]:
-        """
-        Get diagnostics for the specified symbol and, optionally, for all symbols that reference it.
-
-        :param name_path: the name path of the symbol to find. It should usually be unique.
-        :param reference_file: optional file path used to disambiguate the symbol search.
-        :param check_symbol_references: whether to additionally collect diagnostics for referencing symbols.
-        :param min_severity: minimum LSP severity to include, where 1=Error, 2=Warning, 3=Information, 4=Hint.
-        :return: a mapping from symbols to the diagnostics that overlap their body ranges.
-        """
-        symbol = self.find_unique(name_path, substring_matching=False, within_relative_path=reference_file or None)
-        return self.get_symbol_diagnostics_by_location(
-            symbol.location,
-            check_symbol_references=check_symbol_references,
-            min_severity=min_severity,
         )
 
     def get_symbol_diagnostics_by_location(
