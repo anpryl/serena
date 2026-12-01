@@ -100,3 +100,27 @@ def test_a_language_whose_server_cannot_start_fails_only_its_own_files(tmp_path:
 
         assert [symbol.get_name_path() for symbol in go_symbols] == ["GoGreeting"]
         assert str(repeated_failure.value).splitlines()[0] == str(first_failure.value).splitlines()[0]
+
+
+@_requires(LanguageServerId.PYTHON)
+def test_a_restart_starts_the_languages_that_were_running_at_once(tmp_path: Path) -> None:
+    with _project(tmp_path, {"app.py": "def py_greeting():\n    return 'hi'\n"}) as project:
+        project.get_language_server_manager_or_raise().get_language_server("app.py")
+
+        failures = project.restart_language_servers()
+
+        assert failures == []
+        assert project.get_language_server_manager_or_raise().get_active_language_server_ids() == [LanguageServerId.PYTHON]
+
+
+@_requires(LanguageServerId.PYTHON)
+def test_a_restart_reports_a_language_that_still_cannot_start(tmp_path: Path) -> None:
+    serena_config = create_default_serena_config()
+    serena_config.ls_specific_settings = {"python": {"ls_path": str(tmp_path / "missing" / "pyright-langserver")}}
+    with _project(tmp_path, {"app.py": "def py_greeting():\n    return 'hi'\n"}, serena_config) as project:
+        with pytest.raises(LanguageServerStartFailed):
+            project.get_language_server_manager_or_raise().get_language_server("app.py")
+
+        failures = project.restart_language_servers()
+
+        assert [failure.ls_id for failure in failures] == [LanguageServerId.PYTHON]

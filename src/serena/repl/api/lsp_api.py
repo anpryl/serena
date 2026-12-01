@@ -398,10 +398,12 @@ class LspApi(FacadeApi):
 
         Use this only on explicit user request or after confirmation; it may be necessary if a language server hangs.
 
-        :return: a success message
+        :return: a success message, or the language servers that failed to start
         """
-        self._agent.reset_language_server_manager()
-        return SUCCESS_RESULT
+        failures = self._get_project().restart_language_servers()
+        if not failures:
+            return SUCCESS_RESULT
+        return "Restarted, but these language servers failed to start:\n" + "\n".join(f"- {failure}" for failure in failures)
 
     # read operations
 

@@ -76,7 +76,7 @@ class SourceFileSnapshot:
 @dataclass
 class ProjectLanguageServers:
     """
-    The language servers of the languages of a project, or of a directory in it.
+    The language servers of a set of languages, such as the languages of a project or of a directory in it.
     """
 
     servers: list[SolidLanguageServer] = field(default_factory=list)
@@ -327,6 +327,35 @@ class LanguageServerManager:
                 future = self._start(ls_id, replaced=self._running.pop(ls_id, None))
         return future.result()
 
+    def get_requested_language_ids(self) -> list[LanguageServerIdLike]:
+        """
+        :return: the languages whose language servers are running, starting, or failed to start
+        """
+        with self._lock:
+            ls_ids = {*self._running, *self._starting, *self._failed}
+        return sorted(ls_ids, key=lambda ls_id: ls_id.get_key())
+
+    def start_language_servers(self, ls_ids: Iterable[LanguageServerIdLike]) -> ProjectLanguageServers:
+        """
+        Starts the language servers of the given languages that are not running (concurrently), and waits for them.
+
+        :param ls_ids: the languages
+        :return: the running language servers, and the failed starts of the languages whose servers are not running
+        """
+        result = ProjectLanguageServers()
+        starts: list[Future[SolidLanguageServer]] = []
+        for ls_id in ls_ids:
+            try:
+                starts.append(self._request_start(ls_id))
+            except LanguageServerStartFailed as e:
+                result.skipped.append(e)
+        for start in starts:
+            try:
+                result.servers.append(start.result())
+            except LanguageServerStartFailed as e:
+                result.skipped.append(e)
+        return result
+
     def _get_project_languages(self, within_relative_path: str | None = None) -> list[LanguageServerIdLike]:
         """
         :param within_relative_path: a directory, relative to the project root, to which to restrict the languages; the
@@ -369,18 +398,7 @@ class LanguageServerManager:
         :return: the running language servers, and the failed starts of the languages whose servers are not running
         """
         self.sync_file_system_changes()
-        result = ProjectLanguageServers()
-        starts: list[Future[SolidLanguageServer]] = []
-        for ls_id in self._get_project_languages(within_relative_path):
-            try:
-                starts.append(self._request_start(ls_id))
-            except LanguageServerStartFailed as e:
-                result.skipped.append(e)
-        for start in starts:
-            try:
-                result.servers.append(start.result())
-            except LanguageServerStartFailed as e:
-                result.skipped.append(e)
+        result = self.start_language_servers(self._get_project_languages(within_relative_path))
         for failure in result.skipped:
             log.warning(f"Skipping language {failure.ls_id.get_key()} in a project-wide query: {failure}")
         return result

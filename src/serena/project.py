@@ -18,7 +18,7 @@ from serena.config.serena_config import (
     SerenaConfig,
 )
 from serena.language_backend import LanguageBackend
-from serena.ls_manager import LanguageServerFactory, LanguageServerManager
+from serena.ls_manager import LanguageServerFactory, LanguageServerManager, LanguageServerStartFailed
 from serena.ls_resolver import LanguageServerResolver
 from serena.memories.memory_manager import MemoryManager
 from serena.util.file_proxy import FileCollection, FileProxy
@@ -744,6 +744,16 @@ class Project(ToStringMixin):
         except Exception as e:
             self._language_server_manager_init_error = e
             raise
+
+    def restart_language_servers(self) -> list[LanguageServerStartFailed]:
+        """
+        Replaces the language server manager with a new one, which reads the configuration anew, and starts in it the
+        language servers of the languages that were running, starting or failed in the previous one.
+
+        :return: the failed starts
+        """
+        previous_languages = self.language_server_manager.get_requested_language_ids() if self.language_server_manager else []
+        return self.create_language_server_manager().start_language_servers(previous_languages).skipped
 
     def get_language_server_manager_status(self) -> str:
         """
