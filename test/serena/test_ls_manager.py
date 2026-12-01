@@ -5,6 +5,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -26,6 +27,10 @@ class _FakeLanguageServer:
         self.proc: subprocess.Popen | None = None
         self.cache_saves = 0
         self._running = False
+        self.server = SimpleNamespace(notify=SimpleNamespace(did_change_watched_files=lambda params: None))
+
+    def is_ignored_path(self, relative_path: str, ignore_unsupported_files: bool = True) -> bool:
+        return True
 
     def start(self) -> "_FakeLanguageServer":
         if self.spawn_process:
@@ -93,22 +98,29 @@ class _FakeSourceFile:
 
 
 class _FakeProject:
-    """A project with the given files, of which the given ones are ignored."""
+    """A project with the given files, of which the given ones are ignored; files can be added later."""
+
+    project_root = "/fake-project"
 
     def __init__(self, files: list[str], ignored: set[str] | None = None) -> None:
-        self._files = files
+        self.files = files
         self._ignored = ignored or set()
 
     def gather_source_files(self) -> list[_FakeSourceFile]:
-        return [_FakeSourceFile(f) for f in self._files if f not in self._ignored]
+        return [_FakeSourceFile(f) for f in self.files if f not in self._ignored]
 
     def is_ignored_path(self, path: str) -> bool:
         return path in self._ignored
 
 
-def _manager(factory: _FakeLanguageServerFactory, files: list[str] | None = None, ignored: set[str] | None = None) -> LanguageServerManager:
-    resolver = LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig())
-    project = _FakeProject(files or ["main.go", "flake.nix", "README.md", "app.py"], ignored)
+def _manager(
+    factory: _FakeLanguageServerFactory,
+    files: list[str] | None = None,
+    ignored: set[str] | None = None,
+    resolver: LanguageServerResolver | None = None,
+) -> LanguageServerManager:
+    resolver = resolver or LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig())
+    project = _FakeProject(files if files is not None else ["main.go", "flake.nix", "README.md", "app.py"], ignored)
     return LanguageServerManager(resolver, factory, project)
 
 
@@ -213,6 +225,51 @@ def test_project_wide_queries_cover_every_language_with_a_file_and_skip_failed_o
     served = {ls.ls_id for ls in manager.iter_project_language_servers()}
 
     assert served == {LanguageServerId.GO, LanguageServerId.NIX}
+
+
+def test_project_wide_queries_cover_a_language_whose_first_file_was_created_after_the_last_poll() -> None:
+    factory = _FakeLanguageServerFactory()
+    project_files = ["main.go"]
+    manager = _manager(factory, files=project_files)
+    assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO}
+
+    project_files.append("flake.nix")
+
+    assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO, LanguageServerId.NIX}
+
+
+class _GatedResolver(LanguageServerResolver):
+    """A resolver whose next resolution, once armed, waits until it is released."""
+
+    def __init__(self) -> None:
+        super().__init__(LanguageServerRegistry.get_instance(), SerenaConfig())
+        self.armed = False
+        self.waiting = threading.Event()
+        self.release = threading.Event()
+
+    def resolve(self, relative_path: str) -> LanguageServerId | None:
+        if self.armed:
+            self.armed = False
+            self.waiting.set()
+            self.release.wait(timeout=5)
+        return super().resolve(relative_path)
+
+
+def test_a_language_found_by_a_poll_during_a_project_wide_query_is_covered_by_later_queries() -> None:
+    resolver = _GatedResolver()
+    factory = _FakeLanguageServerFactory()
+    project_files = ["main.go"]
+    manager = _manager(factory, files=project_files, resolver=resolver)
+    resolver.armed = True
+    query = _call_in_thread(lambda: list(manager.iter_project_language_servers()))
+    assert resolver.waiting.wait(timeout=5)
+
+    project_files.append("flake.nix")
+    manager.sync_file_system_changes()
+    resolver.release.set()
+    query.join(timeout=5)
+
+    assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO, LanguageServerId.NIX}
 
 
 def test_a_start_in_progress_when_all_servers_stop_does_not_leave_its_server_running() -> None:

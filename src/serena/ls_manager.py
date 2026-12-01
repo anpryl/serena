@@ -55,6 +55,23 @@ class LanguageServerStartFailed(Exception):
         self.ls_id = ls_id
 
 
+@dataclass(frozen=True)
+class SourceFileSnapshot:
+    """
+    The source files of a project found by one poll of the file system.
+    """
+
+    generation: int
+    """
+    the number of polls up to this one that found the source files for the first time or changed; snapshots of equal
+    generation have equal files
+    """
+    relative_paths: tuple[str, ...]
+    """
+    the paths of the source files, relative to the project root
+    """
+
+
 class LanguageServerFactory:
     def __init__(
         self,
@@ -126,6 +143,11 @@ class LanguageServerManager:
         error: Exception
         monotonic_time: float
 
+    @dataclass(frozen=True)
+    class _ProjectLanguages:
+        source_file_generation: int
+        ls_ids: list[LanguageServerIdLike]
+
     def __init__(
         self,
         resolver: LanguageServerResolver,
@@ -144,7 +166,7 @@ class LanguageServerManager:
         self._running: dict[LanguageServerIdLike, SolidLanguageServer] = {}
         self._failed: dict[LanguageServerIdLike, LanguageServerManager._StartFailure] = {}
         self._starting: dict[LanguageServerIdLike, Future[SolidLanguageServer]] = {}
-        self._project_languages: set[LanguageServerIdLike] | None = None
+        self._project_languages: LanguageServerManager._ProjectLanguages | None = None
         self._is_stopped = False
         self._last_cache_save_time: float | None = None
         self._file_change_notifier = LanguageServerFileChangeNotifier(project, self)
@@ -281,23 +303,32 @@ class LanguageServerManager:
         return future.result()
 
     def _get_project_languages(self) -> list[LanguageServerIdLike]:
+        """
+        :return: the languages that serve a source file found by the last poll, computed once per generation of the
+            source files
+        """
+        snapshot = self._file_change_notifier.get_source_file_snapshot()
         with self._lock:
-            languages = self._project_languages
-        if languages is None:
-            languages = set()
-            for rel_path in self._file_change_notifier.get_source_file_paths():
-                ls_id = self._resolver.resolve(rel_path)
-                if ls_id is not None:
-                    languages.add(ls_id)
-            with self._lock:
+            cached = self._project_languages
+        if cached is not None and cached.source_file_generation == snapshot.generation:
+            return cached.ls_ids
+
+        ls_ids = {ls_id for rel_path in snapshot.relative_paths if (ls_id := self._resolver.resolve(rel_path)) is not None}
+        languages = self._ProjectLanguages(snapshot.generation, sorted(ls_ids, key=lambda ls_id: ls_id.get_key()))
+
+        # a computation from an older snapshot must not replace one from a newer snapshot
+        with self._lock:
+            if self._project_languages is None or self._project_languages.source_file_generation < languages.source_file_generation:
                 self._project_languages = languages
-        return sorted(languages, key=lambda ls_id: ls_id.get_key())
+        return languages.ls_ids
 
     def iter_project_language_servers(self) -> Iterator[SolidLanguageServer]:
         """
         Iterates over the language servers of all languages that serve a file of the project, starting the ones that are
         not running (concurrently). A language whose server fails to start is skipped with a logged warning.
+        The file system is polled first, such that files created since the last poll count.
         """
+        self.sync_file_system_changes()
         starts: list[Future[SolidLanguageServer]] = []
         for ls_id in self._get_project_languages():
             try:
@@ -378,9 +409,6 @@ class LanguageServerManager:
         """
         log.info("Polling file system for changes to source files ...")
         num_changes = self._file_change_notifier.poll_and_notify()
-        if num_changes > 0:
-            with self._lock:
-                self._project_languages = None
         log.info(f"File system polling complete; {num_changes} change events sent to language servers.")
         return num_changes
 
@@ -394,6 +422,7 @@ class LanguageServerFileChangeNotifier:
         self._project = project
         self._language_server_manager = language_server_manager
         self._freshness_last_seen_mtimes: dict[str, float] | None = None
+        self._generation = 0
         self._freshness_lock = threading.Lock()
 
         if initial_poll:
@@ -401,12 +430,12 @@ class LanguageServerFileChangeNotifier:
             with LogTime("Initialising file change notifier (polling for baseline)"):
                 self.poll_and_notify()
 
-    def get_source_file_paths(self) -> list[str]:
+    def get_source_file_snapshot(self) -> SourceFileSnapshot:
         """
-        :return: the paths, relative to the project root, of the source files found by the last poll
+        :return: the source files found by the last poll
         """
         with self._freshness_lock:
-            return list(self._freshness_last_seen_mtimes or {})
+            return SourceFileSnapshot(self._generation, tuple(self._freshness_last_seen_mtimes or {}))
 
     def poll_and_notify(self) -> int:
         """
@@ -442,6 +471,7 @@ class LanguageServerFileChangeNotifier:
             self._freshness_last_seen_mtimes = current
 
             if previous is None:
+                self._generation += 1
                 return 0
 
             # compute the set of individual events (created, changed, deleted)
@@ -454,8 +484,9 @@ class LanguageServerFileChangeNotifier:
                     events.append((rel_path, FileChangeType.Changed))
             events.extend((rel_path, FileChangeType.Deleted) for rel_path in previous if rel_path not in current)
 
-        if not events:
-            return 0
+            if not events:
+                return 0
+            self._generation += 1
 
         # create the change didChangeWatchedFiles notification
         changes: list[FileEvent] = [
