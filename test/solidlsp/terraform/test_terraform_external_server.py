@@ -2,7 +2,6 @@
 Tests for terraform-ls run from an external installation named by the `ls_path` setting.
 """
 
-import os
 import shutil
 from pathlib import Path
 
@@ -27,8 +26,8 @@ def test_an_external_server_serves_symbols_without_downloading_terraform_ls(tmp_
     if in_folder_with_space:
         tools_dir = tmp_path / "Terraform Tools"
         tools_dir.mkdir()
-        os.symlink(str(shutil.which("terraform-ls")), tools_dir / "terraform-ls")
-        ls_path = str(tools_dir / "terraform-ls")
+        external_executable = Path(str(shutil.which("terraform-ls")))
+        ls_path = str(shutil.copy2(external_executable, tools_dir / external_executable.name))
 
     with start_ls_context(
         LanguageServerId.TERRAFORM,
