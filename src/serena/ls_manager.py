@@ -173,6 +173,18 @@ class LanguageServerManager:
             raise NoLanguageServerForFile(relative_path)
         return self._request_start(ls_id).result()
 
+    def get_running_language_server(self, relative_path: str) -> SolidLanguageServer | None:
+        """
+        :param relative_path: the path of a file, relative to the project root
+        :return: the language server that serves the file if it is running, None otherwise; none is started
+        """
+        ls_id = self._resolve(relative_path)
+        if ls_id is None:
+            return None
+        with self._lock:
+            ls = self._running.get(ls_id)
+        return ls if ls is not None and ls.is_running() else None
+
     def _request_start(self, ls_id: LanguageServerIdLike) -> "Future[SolidLanguageServer]":
         """
         :return: a future of the running language server for the given language: the running server, the start in

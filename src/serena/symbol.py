@@ -737,6 +737,13 @@ class LanguageServerSymbolRetriever:
         """:param relative_path: relative path to a file"""
         return self._ls_manager.get_language_server(relative_path)
 
+    def get_running_language_server(self, relative_path: str) -> SolidLanguageServer | None:
+        """
+        :param relative_path: relative path to a file
+        :return: the language server that serves the file if it is running, None otherwise; none is started
+        """
+        return self._ls_manager.get_running_language_server(relative_path)
+
     def find(
         self,
         name_path_pattern: str,

@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Reversible
 from contextlib import contextmanager
 from types import TracebackType
-from typing import Any, Generic, Self, TypeVar, cast
+from typing import Any, Generic, Self, TypeVar
 
 from serena.jetbrains.jetbrains_plugin_client import JetBrainsPluginClient, ServerNotFoundError
 from serena.outcome_reports import RenameOutcome
@@ -57,6 +57,44 @@ class CodeEditor(Generic[TSymbol], ABC):
         @abstractmethod
         def insert_text_at_position(self, pos: PositionInFile, text: str) -> None:
             pass
+
+        def apply_text_edits(self, text_edits: list[ls_types.TextEdit]) -> None:
+            """
+            Applies text edits whose ranges refer to the contents before any of them is applied.
+
+            :param text_edits: the text edits to apply
+            """
+            # the last edit first, such that the ranges of the others stay valid
+            for edit in sorted(text_edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]), reverse=True):
+                start, end = edit["range"]["start"], edit["range"]["end"]
+                start_pos = PositionInFile(start["line"], start["character"])
+                self.delete_text_between_positions(start_pos, PositionInFile(end["line"], end["character"]))
+                self.insert_text_at_position(start_pos, edit["newText"])
+
+    class PlainEditedFile(EditedFile):
+        """
+        A file edited in memory and written to disk without any language server.
+        """
+
+        def __init__(self, relative_path: str, project: Project):
+            super().__init__(relative_path)
+            path = os.path.join(project.project_root, relative_path)
+            log.info("Editing file: %s", path)
+            self._content = FileProxy.from_project_relative_path(project, relative_path).get_contents()
+
+        def get_contents(self) -> str:
+            return self._content
+
+        def set_contents(self, contents: str) -> None:
+            self._content = contents
+
+        def delete_text_between_positions(self, start_pos: PositionInFile, end_pos: PositionInFile) -> None:
+            self._content, _ = TextUtils.delete_text_between_positions(
+                self._content, start_pos.line, start_pos.col, end_pos.line, end_pos.col
+            )
+
+        def insert_text_at_position(self, pos: PositionInFile, text: str) -> None:
+            self._content, _, _ = TextUtils.insert_text_at_position(self._content, pos.line, pos.col, text)
 
     @contextmanager
     def _open_file_context(self, relative_path: str) -> Iterator["CodeEditor.EditedFile"]:
@@ -333,7 +371,11 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
 
     @contextmanager
     def _open_file_context(self, relative_path: str) -> Iterator["CodeEditor.EditedFile"]:
-        lang_server = self._get_language_server(relative_path)
+        # an edit neither starts a language server nor needs one: the file's server only follows it if it is running
+        lang_server = self._symbol_retriever.get_running_language_server(relative_path)
+        if lang_server is None:
+            yield self.PlainEditedFile(relative_path, self.project)
+            return
         with lang_server.open_file(relative_path) as file_buffer:
             yield self.EditedFile(lang_server, relative_path, file_buffer)
 
@@ -372,7 +414,6 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
 
         def apply(self) -> None:
             with self._code_editor.edited_file_context(self._relative_path) as edited_file:
-                edited_file = cast(LanguageServerCodeEditor.EditedFile, edited_file)
                 edited_file.apply_text_edits(self._text_edits)
 
     class EditOperationRenameFile(EditOperation):
@@ -498,30 +539,9 @@ class JetBrainsCodeEditor(CodeEditor[JetBrainsSymbol]):
         self._project = project
         super().__init__(project)
 
-    class EditedFile(CodeEditor.EditedFile):
-        def __init__(self, relative_path: str, project: Project):
-            super().__init__(relative_path)
-            path = os.path.join(project.project_root, relative_path)
-            log.info("Editing file: %s", path)
-            self._content = FileProxy.from_project_relative_path(project, relative_path).get_contents()
-
-        def get_contents(self) -> str:
-            return self._content
-
-        def set_contents(self, contents: str) -> None:
-            self._content = contents
-
-        def delete_text_between_positions(self, start_pos: PositionInFile, end_pos: PositionInFile) -> None:
-            self._content, _ = TextUtils.delete_text_between_positions(
-                self._content, start_pos.line, start_pos.col, end_pos.line, end_pos.col
-            )
-
-        def insert_text_at_position(self, pos: PositionInFile, text: str) -> None:
-            self._content, _, _ = TextUtils.insert_text_at_position(self._content, pos.line, pos.col, text)
-
     @contextmanager
     def _open_file_context(self, relative_path: str) -> Iterator["CodeEditor.EditedFile"]:
-        yield self.EditedFile(relative_path, self._project)
+        yield self.PlainEditedFile(relative_path, self._project)
 
     def _save_edited_file(self, edited_file: "CodeEditor.EditedFile") -> None:
         super()._save_edited_file(edited_file)
