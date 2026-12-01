@@ -659,7 +659,7 @@ class LanguageServerSymbolRetriever:
     def request_info_for_symbol(self, symbol: LanguageServerSymbol) -> str | None:
         if None in [symbol.relative_path, symbol.line, symbol.column]:
             return None
-        return self._request_info(relative_file_path=symbol.relative_path, line=symbol.line, column=symbol.column)  # type: ignore[arg-type]  # type: ignore[arg-type]  # type: ignore[arg-type]
+        return self._request_info(relative_file_path=symbol.relative_path, line=symbol.line, column=symbol.column)  # type: ignore[arg-type]
 
     def _get_symbol_info_budget(self) -> float:
         symbol_info_budget = self.project.serena_config.symbol_info_budget
