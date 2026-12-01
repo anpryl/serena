@@ -141,7 +141,7 @@ def test_a_language_that_failed_to_start_starts_after_the_retry_delay_or_a_resta
         with pytest.raises(LanguageServerStartFailed):
             project.get_language_server_manager_or_raise().get_language_server("app.py")
         launcher.parent.mkdir()
-        launcher.symlink_to(shutil.which("pyright-langserver"))  # type: ignore[arg-type]
+        launcher.symlink_to(str(shutil.which("pyright-langserver")))
         with pytest.raises(LanguageServerStartFailed):
             project.get_language_server_manager_or_raise().get_language_server("app.py")
 

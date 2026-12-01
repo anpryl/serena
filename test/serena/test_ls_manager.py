@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import psutil
 import pytest
@@ -22,7 +22,7 @@ from serena.project import Project
 from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
 from serena.task_executor import TaskExecutor
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
-from solidlsp.ls_types import SymbolKind
+from solidlsp.ls_types import SymbolKind, UnifiedSymbolInformation
 
 
 class _FakeLanguageServer:
@@ -54,7 +54,7 @@ class _FakeLanguageServer:
                 continue
             stem = os.path.splitext(os.path.basename(rel_path))[0]
             location = {"relativePath": rel_path, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}
-            function = {"name": f"{stem}_fn", "kind": SymbolKind.Function, "location": location, "children": []}
+            function: dict[str, Any] = {"name": f"{stem}_fn", "kind": SymbolKind.Function, "location": location, "children": []}
             file_symbol = {"name": stem, "kind": SymbolKind.File, "location": location, "children": [function]}
             function["parent"] = file_symbol
             file_symbols.append(file_symbol)
@@ -411,15 +411,14 @@ def test_a_query_within_a_directory_starts_only_the_languages_of_its_files() -> 
 
 def _symbol_in(relative_path: str) -> LanguageServerSymbol:
     position = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
-    return LanguageServerSymbol(
-        {
-            "name": "fn",
-            "kind": SymbolKind.Function,
-            "location": {"relativePath": relative_path, "range": position},
-            "selectionRange": position,
-            "children": [],
-        }  # type: ignore[typeddict-item]
-    )
+    symbol = {
+        "name": "fn",
+        "kind": SymbolKind.Function,
+        "location": {"relativePath": relative_path, "range": position},
+        "selectionRange": position,
+        "children": [],
+    }
+    return LanguageServerSymbol(cast(UnifiedSymbolInformation, symbol))
 
 
 def test_info_on_results_comes_from_the_server_that_returned_them() -> None:
