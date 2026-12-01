@@ -25,6 +25,7 @@ from serena.repl.api.lsp_api import LspApi
 from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
 from serena.task_executor import TaskExecutor
 from solidlsp.ls_config import LanguageServerId, LanguageServerRegistry
+from solidlsp.ls_exceptions import SolidLSPException
 from solidlsp.ls_types import SymbolKind, UnifiedSymbolInformation
 
 
@@ -106,6 +107,7 @@ class _FakeLanguageServerFactory:
         self.spawn_process = spawn_process
         self.failing: set[LanguageServerId] = set()
         self.failure_detail = ""
+        self.failure: Exception | None = None
         self.gate: threading.Event | None = None
         self.start_gate: threading.Event | None = None
         self.start_began = threading.Event()
@@ -119,6 +121,8 @@ class _FakeLanguageServerFactory:
         if self.gate is not None:
             self.gate.wait(timeout=10)
         if ls_id in self.failing:
+            if self.failure is not None:
+                raise self.failure
             raise RuntimeError(f"simulated: {ls_id.get_key()} cannot start{self.failure_detail}")
         ls = _FakeLanguageServer(ls_id, self.spawn_process, self.project_files)
         ls.start_gate = self.start_gate
@@ -345,6 +349,20 @@ def test_a_search_result_that_skipped_a_language_survives_a_pickle_round_trip() 
     assert [s.get_name_path() for s in restored] == [s.get_name_path() for s in found] == ["main_fn"]
     assert restored.describe_skipped_languages() == found.describe_skipped_languages()
     assert "simulated: python cannot start" in (restored.describe_skipped_languages() or "")
+
+
+def test_a_skipped_language_is_named_with_the_reason_its_language_server_failed_a_request_while_starting() -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    factory.failure = SolidLSPException(
+        "Error processing request initialize with params:\n{'rootUri': 'file:///project'}",
+        cause=RuntimeError("the language server process terminated unexpectedly"),
+    )
+    project = _project(factory, files=["main.go", "app.py"])
+
+    found = LanguageServerSymbolRetriever(cast(Project, project)).find("main_fn")
+
+    assert "python failed to start: the language server process terminated unexpectedly" in (found.describe_skipped_languages() or "")
 
 
 def test_a_project_wide_search_with_too_many_matches_names_each_language_it_did_not_search() -> None:

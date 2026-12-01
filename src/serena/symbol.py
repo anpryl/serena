@@ -19,6 +19,7 @@ import serena.jetbrains.jetbrains_types as jb
 from solidlsp import SolidLanguageServer, ls_types
 from solidlsp.ls import LSPFileBuffer
 from solidlsp.ls import ReferenceInSymbol as LSPReferenceInSymbol
+from solidlsp.ls_exceptions import SolidLSPException
 from solidlsp.ls_types import Position, SymbolKind, UnifiedSymbolInformation
 from solidlsp.ls_utils import TextUtils
 
@@ -595,7 +596,8 @@ class SkippedLanguage:
     """
     error: str
     """
-    the first line of the error of the failed start, shortened to at most `_MAX_ERROR_LENGTH` characters, as the error
+    the first line of the error of the failed start (for a failed language server request, of the request's innermost
+    cause), shortened to at most `_MAX_ERROR_LENGTH` characters, as the error
     of some language servers quotes their whole initialization request
     """
     retry_in: float
@@ -611,7 +613,10 @@ class SkippedLanguage:
         :param failure: the failed start of the language server
         :return: the skipped language of the failed start
         """
-        error = next((line.strip() for line in str(failure.cause).splitlines() if line.strip()), type(failure.cause).__name__)
+        cause: Exception = failure.cause
+        while isinstance(cause, SolidLSPException) and cause.cause is not None:
+            cause = cause.cause
+        error = next((line.strip() for line in str(cause).splitlines() if line.strip()), type(cause).__name__)
         if len(error) > cls._MAX_ERROR_LENGTH:
             error = error[: cls._MAX_ERROR_LENGTH - 3] + "..."
         return cls(language=failure.ls_id.get_key(), error=error, retry_in=failure.retry_in)
