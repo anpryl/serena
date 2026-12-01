@@ -423,8 +423,7 @@ class LspApi(FacadeApi):
             raise ValueError(f"Expected a file path, but got a directory path: {relative_path}. ")
         if not symbol_retriever.can_analyze_file(relative_path):
             raise ValueError(
-                f"Cannot extract symbols from file {relative_path}. "
-                f"Active language servers: {[l.get_key() for l in self._agent.get_active_language_server_ids()]}"
+                f"Cannot extract symbols from file {relative_path}: no language server supports its file type, or the project ignores it."
             )
 
         symbols = symbol_retriever.get_symbol_overview(relative_path)[relative_path]
