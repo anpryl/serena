@@ -117,21 +117,22 @@ trace_lsp_communication: False
 ls_specific_settings: {}
 
 # mapping from language server keys to integer priority values (higher = more preferred), which determine
-# language server selection during automatic project creation and are used to break ties when multiple
-# language servers match an equal number of source files.
+# the language server that serves a file when using the LSP backend: of the language servers that support the
+# file's name, the one with the highest priority serves it (equal priorities: the one whose key sorts first).
+# A language server is started the first time a file needs it; a language server with priority 0 serves no file.
 # The priority values override Serena's default priorities:
-#   * 0 = experimental or secondary language servers, which are never auto-detected
+#   * 0 = experimental or secondary language servers
 #         (e.g. `python_*` and `php_*` are "secondary"; also applies to non-programming languages like `json`)
-#   * 1 = supersets of other languages, which shall be preferred only if they match more files
-#         (e.g. `vue` and `svelte`, which are supersets of `typescript`)
+#   * 1 = supersets of other languages
+#         (e.g. `vue` and `svelte`, which are supersets of `typescript`; give `vue` a priority of 3 to have the
+#         Vue language server serve the TypeScript files of a Vue project as well)
 #   * 2 = default priority
 # Example:
 #   ls_priorities:
 #     python: 0
 #     python_basedpyright: 3
-# This example would achieve that `python_basedpyright` becomes the preferred language server for Python,
-# giving it a high priority of 3, while the default Python language server is fully excluded from
-# auto-detection with priority 0.
+# This example would achieve that `python_basedpyright` serves Python files, while the default Python
+# language server serves none.
 ls_priorities:
 
 # list of paths to ignore across all projects.

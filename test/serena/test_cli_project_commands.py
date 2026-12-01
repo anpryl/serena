@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 
 import pytest
-from click import Command, Option
 from click.testing import CliRunner
 
 from serena.cli import ProjectCommands, TopLevelCommands
@@ -35,7 +34,7 @@ def temp_project_dir_with_python_file():
     """Create a temporary directory with a Python file for testing."""
     tmpdir = tempfile.mkdtemp()
     try:
-        # Create a simple Python file so language detection works
+        # Create a simple Python file, which a language server serves
         py_file = os.path.join(tmpdir, "test.py")
         with open(py_file, "w") as f:
             f.write("def hello():\n    pass\n")
@@ -53,42 +52,22 @@ def cli_runner():
     return CliRunner()
 
 
-@pytest.mark.parametrize("command", [ProjectCommands.create, ProjectCommands.index])
-def test_language_server_aliases_bind_to_language_parameter(command: Command) -> None:
-    language_option = next(option for option in command.params if isinstance(option, Option) and "--ls" in option.opts)
-
-    assert language_option.name == "language"
-    assert language_option.opts == ["--ls", "--language"]
-
-
 class TestProjectCreate:
     """Tests for 'project create' command."""
 
-    def test_create_basic_with_language(self, cli_runner, temp_project_dir):
-        """Test basic project creation with explicit language."""
-        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--language", "python"])
+    def test_create_basic(self, cli_runner, temp_project_dir):
+        """Test basic project creation."""
+        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir])
         assert result.exit_code == 0, f"Command failed: {result.output}"
         assert "Generated project" in result.output
-        assert "python" in result.output.lower()
 
         # Verify project.yml was created
         yml_path = os.path.join(temp_project_dir, ".serena", "project.yml")
         assert os.path.exists(yml_path), f"project.yml not found at {yml_path}"
 
-    def test_create_auto_detect_language(self, cli_runner, temp_project_dir_with_python_file):
-        """Test project creation with auto-detected language."""
-        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir_with_python_file])
-        assert result.exit_code == 0, f"Command failed: {result.output}"
-        assert "Generated project" in result.output
-        assert "python" in result.output.lower()
-
-        # Verify project.yml was created
-        yml_path = os.path.join(temp_project_dir_with_python_file, ".serena", "project.yml")
-        assert os.path.exists(yml_path)
-
     def test_create_with_name(self, cli_runner, temp_project_dir):
-        """Test project creation with custom name and explicit language."""
-        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--name", "my-custom-project", "--language", "python"])
+        """Test project creation with custom name."""
+        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--name", "my-custom-project"])
         assert result.exit_code == 0, f"Command failed: {result.output}"
         assert "Generated project" in result.output
 
@@ -96,39 +75,14 @@ class TestProjectCreate:
         yml_path = os.path.join(temp_project_dir, ".serena", "project.yml")
         assert os.path.exists(yml_path)
 
-    def test_create_with_language(self, cli_runner, temp_project_dir):
-        """Test project creation with specified language."""
-        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--language", "python"])
-        assert result.exit_code == 0, f"Command failed: {result.output}"
-        assert "Generated project" in result.output
-        assert "python" in result.output.lower()
-
-    def test_create_with_multiple_languages(self, cli_runner, temp_project_dir):
-        """Test project creation with multiple languages."""
-        result = cli_runner.invoke(
-            ProjectCommands.create,
-            [temp_project_dir, "--language", "python", "--language", "typescript"],
-        )
-        assert result.exit_code == 0, f"Command failed: {result.output}"
-        assert "Generated project" in result.output
-
-    def test_create_with_invalid_language(self, cli_runner, temp_project_dir):
-        """Test project creation with invalid language raises error."""
-        result = cli_runner.invoke(
-            ProjectCommands.create,
-            [temp_project_dir, "--language", "invalid-lang"],
-        )
-        assert result.exit_code != 0, "Should fail with invalid language"
-        assert "Unknown language" in result.output or "invalid-lang" in result.output
-
     def test_create_already_exists(self, cli_runner, temp_project_dir):
         """Test that creating a project twice fails gracefully."""
-        # Create once with explicit language
-        result1 = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--language", "python"])
+        # Create once
+        result1 = cli_runner.invoke(ProjectCommands.create, [temp_project_dir])
         assert result1.exit_code == 0
 
         # Try to create again - should fail gracefully
-        result2 = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--language", "python"])
+        result2 = cli_runner.invoke(ProjectCommands.create, [temp_project_dir])
         assert result2.exit_code != 0, "Should fail when project.yml already exists"
         assert "already exists" in result2.output.lower()
         assert "Error:" in result2.output  # Should be user-friendly error
@@ -137,7 +91,7 @@ class TestProjectCreate:
         """Test project creation with --index flag performs indexing."""
         result = cli_runner.invoke(
             ProjectCommands.create,
-            [temp_project_dir_with_python_file, "--language", "python", "--index", "--log-level", "ERROR", "--timeout", "5"],
+            [temp_project_dir_with_python_file, "--index", "--log-level", "ERROR", "--timeout", "5"],
         )
         assert result.exit_code == 0, f"Command failed: {result.output}"
         assert "Generated project" in result.output
@@ -153,7 +107,7 @@ class TestProjectCreate:
 
     def test_create_without_index_flag(self, cli_runner, temp_project_dir):
         """Test that project creation without --index does NOT perform indexing."""
-        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir, "--language", "python"])
+        result = cli_runner.invoke(ProjectCommands.create, [temp_project_dir])
         assert result.exit_code == 0
         assert "Generated project" in result.output
         assert "Indexing" not in result.output
@@ -182,25 +136,14 @@ class TestProjectIndex:
 
         assert os.path.exists(yml_path), "project.yml should be auto-created"
 
-    def test_index_with_explicit_language(self, cli_runner, temp_project_dir):
-        """Test index with explicit --language for empty directory."""
+    def test_index_of_directory_without_code(self, cli_runner, temp_project_dir):
+        """Test index for an empty directory."""
         result = cli_runner.invoke(
             ProjectCommands.index,
-            [temp_project_dir, "--language", "python", "--log-level", "ERROR", "--timeout", "5"],
+            [temp_project_dir, "--log-level", "ERROR", "--timeout", "5"],
         )
-        # Should succeed even without source files if language is explicit
+        # Should succeed even without source files
         assert result.exit_code == 0, f"Command failed: {result.output}"
-
-        yml_path = os.path.join(temp_project_dir, ".serena", "project.yml")
-        assert os.path.exists(yml_path)
-
-    def test_index_with_language_auto_creates(self, cli_runner, temp_project_dir):
-        """Test index with --language option for auto-creation."""
-        result = cli_runner.invoke(
-            ProjectCommands.index,
-            [temp_project_dir, "--language", "python", "--log-level", "ERROR"],
-        )
-        assert result.exit_code == 0 or "Indexing" in result.output
 
         yml_path = os.path.join(temp_project_dir, ".serena", "project.yml")
         assert os.path.exists(yml_path)
@@ -219,12 +162,10 @@ class TestProjectIndex:
                     f.write("def hello():\n    pass\n")
 
             # Run 'create --index' on dir1
-            result1 = cli_runner.invoke(
-                ProjectCommands.create, [dir1, "--language", "python", "--index", "--log-level", "ERROR", "--timeout", "5"]
-            )
+            result1 = cli_runner.invoke(ProjectCommands.create, [dir1, "--index", "--log-level", "ERROR", "--timeout", "5"])
 
             # Run 'index' on dir2
-            result2 = cli_runner.invoke(ProjectCommands.index, [dir2, "--language", "python", "--log-level", "ERROR", "--timeout", "5"])
+            result2 = cli_runner.invoke(ProjectCommands.index, [dir2, "--log-level", "ERROR", "--timeout", "5"])
 
             # Both should succeed
             assert result1.exit_code == 0, f"create --index failed: {result1.output}"
@@ -256,9 +197,7 @@ class TestProjectIndex:
             raise RuntimeError(f"cannot index {relative_file_path}")
 
         monkeypatch.setattr(SolidLanguageServer, "request_document_symbols", fail)
-        result = cli_runner.invoke(
-            ProjectCommands.index, [temp_project_dir, "--language", "python", "--log-level", "ERROR", "--timeout", "5"]
-        )
+        result = cli_runner.invoke(ProjectCommands.index, [temp_project_dir, "--log-level", "ERROR", "--timeout", "5"])
         assert result.exit_code == 0, f"Command failed: {result.output}"
         log_file = os.path.join(temp_project_dir, ".serena", "logs", "indexing.txt")
         with open(log_file, encoding="utf-8") as f:
@@ -269,32 +208,19 @@ class TestProjectCreateHelper:
     """Tests for _create_project helper method."""
 
     def test_create_project_helper_returns_config(self, temp_project_dir):
-        """Test that _create_project returns a ProjectConfig with explicit language."""
-        config = ProjectCommands._create_project(temp_project_dir, "test-project", ("python",)).project_config
+        """Test that _create_project returns a ProjectConfig."""
+        config = ProjectCommands._create_project(temp_project_dir, "test-project").project_config
         assert isinstance(config, ProjectConfig)
         assert config.project_name == "test-project"
 
-    def test_create_project_helper_with_auto_detect(self, temp_project_dir_with_python_file):
-        """Test _create_project with auto-detected language."""
-        config = ProjectCommands._create_project(temp_project_dir_with_python_file, "my-project", ()).project_config
-        assert isinstance(config, ProjectConfig)
-        assert config.project_name == "my-project"
-        assert len(config.language_servers) >= 1
-
-    def test_create_project_helper_with_languages(self, temp_project_dir):
-        """Test _create_project with language specification."""
-        config = ProjectCommands._create_project(temp_project_dir, None, ("python", "typescript")).project_config
-        assert isinstance(config, ProjectConfig)
-        assert len(config.language_servers) >= 1
-
     def test_create_project_helper_file_exists_error(self, temp_project_dir):
         """Test _create_project raises error if project.yml exists."""
-        # Create project first with explicit language
-        ProjectCommands._create_project(temp_project_dir, None, ("python",))
+        # Create project first
+        ProjectCommands._create_project(temp_project_dir, None)
 
         # Try to create again - should raise FileExistsError
         with pytest.raises(FileExistsError):
-            ProjectCommands._create_project(temp_project_dir, None, ("python",))
+            ProjectCommands._create_project(temp_project_dir, None)
 
 
 class TestFindProjectRoot:

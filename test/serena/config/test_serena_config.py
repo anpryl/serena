@@ -3,7 +3,6 @@ import os
 import shutil
 import tempfile
 import threading
-from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -22,7 +21,7 @@ from serena.config.serena_config import (
 from serena.constants import PROJECT_TEMPLATE_FILE, SERENA_MANAGED_DIR_NAME
 from serena.language_backend import BuiltinLanguageBackend
 from serena.project import MemoryManager, Project
-from solidlsp.ls_config import LanguageServerId
+from serena.util.yaml import load_yaml
 from test.conftest import create_default_serena_config
 
 
@@ -42,85 +41,20 @@ class TestProjectConfigAutogenerate:
         shutil.rmtree(self.test_dir)
 
     def test_autogenerate_empty_directory(self):
-        """Test that autogenerate succeeds with empty languages list for an empty directory."""
+        """Test that autogenerate succeeds for an empty directory."""
         config = ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=False)
 
         assert config.project_name == self.project_path.name
-        assert config.language_servers == []
-
-    def test_autogenerate_empty_directory_logs_warning(self, caplog):
-        """Test that autogenerate logs a warning when no language files are found."""
-        with caplog.at_level(logging.WARNING):
-            ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=False)
-
-        assert any("No source files for supported language servers were found" in msg for msg in caplog.messages)
-
-    def test_autogenerate_with_python_files(self):
-        """Test successful autogeneration with Python source files."""
-        # Create a Python file
-        python_file = self.project_path / "main.py"
-        python_file.write_text("def hello():\n    print('Hello, world!')\n")
-
-        # Run autogenerate
-        config = ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=False)
-
-        # Verify the configuration
-        assert config.project_name == self.project_path.name
-        assert config.language_servers == [LanguageServerId.PYTHON]
-
-    def test_autogenerate_with_python_files_and_custom_ls_priorities(self):
-        """Test successful autogeneration with Python source files, using custom language server priorities."""
-        # Create a Python file
-        python_file = self.project_path / "main.py"
-        python_file.write_text("def hello():\n    print('Hello, world!')\n")
-
-        serena_config = deepcopy(self.serena_config)
-        serena_config.ls_priorities = {LanguageServerId.PYTHON_TY.value: 3}
-
-        # Run autogenerate
-        config = ProjectConfig.autogenerate(self.project_path, serena_config, save_to_disk=False)
-
-        # Verify the configuration
-        assert config.project_name == self.project_path.name
-        assert config.language_servers == [LanguageServerId.PYTHON_TY]
-
-    def test_autogenerate_with_js_files(self):
-        """Test successful autogeneration with JavaScript source files."""
-        # Create files for multiple languages
-        (self.project_path / "small.js").write_text("console.log('JS');")
-
-        # Run autogenerate - should pick Python as dominant
-        config = ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=False)
-
-        assert config.language_servers == [LanguageServerId.TYPESCRIPT]
-
-    def test_autogenerate_with_multiple_languages(self):
-        """Test autogeneration picks dominant language when multiple are present."""
-        # Create files for multiple languages
-        (self.project_path / "main.py").write_text("print('Python')")
-        (self.project_path / "util.py").write_text("def util(): pass")
-        (self.project_path / "small.js").write_text("console.log('JS');")
-
-        # Run autogenerate - should pick Python as dominant
-        config = ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=False)
-
-        assert config.language_servers == [LanguageServerId.PYTHON]
 
     def test_autogenerate_saves_to_disk(self):
         """Test that autogenerate can save the configuration to disk."""
-        # Create a Go file
-        go_file = self.project_path / "main.go"
-        go_file.write_text("package main\n\nfunc main() {}\n")
+        (self.project_path / "main.go").write_text("package main\n\nfunc main() {}\n")
 
-        # Run autogenerate with save_to_disk=True
-        config = ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=True)
+        ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=True)
 
-        # Verify the configuration file was created
         config_path = self.project_path / ".serena" / "project.yml"
         assert config_path.exists()
-
-        # Verify the content
-        assert config.language_servers == [LanguageServerId.GO]
+        assert ProjectConfig.load(self.project_path, self.serena_config).project_name == self.project_path.name
 
     def test_autogenerate_nonexistent_path(self):
         """Test that autogenerate raises FileNotFoundError for non-existent path."""
@@ -131,33 +65,41 @@ class TestProjectConfigAutogenerate:
 
         assert "Project root not found" in str(exc_info.value)
 
-    def test_autogenerate_with_gitignored_files_only(self):
-        """Test autogenerate creates a project with empty languages when only gitignored files exist."""
-        # Create a .gitignore that ignores all Python files
-        gitignore = self.project_path / ".gitignore"
-        gitignore.write_text("*.py\n")
-
-        # Create Python files that will be ignored
-        (self.project_path / "ignored.py").write_text("print('ignored')")
-
-        # Should succeed with empty languages (gitignored files are not counted)
-        config = ProjectConfig.autogenerate(self.project_path, self.serena_config, save_to_disk=False)
-
-        assert config.project_name == self.project_path.name
-        assert config.language_servers == []
-
     def test_autogenerate_custom_project_name(self):
         """Test autogenerate with custom project name."""
-        # Create a TypeScript file
-        ts_file = self.project_path / "index.ts"
-        ts_file.write_text("const greeting: string = 'Hello';\n")
-
-        # Run autogenerate with custom name
         custom_name = "my-custom-project"
         config = ProjectConfig.autogenerate(self.project_path, self.serena_config, project_name=custom_name, save_to_disk=False)
 
         assert config.project_name == custom_name
-        assert config.language_servers == [LanguageServerId.TYPESCRIPT]
+
+
+class TestProjectConfigIgnoresLanguageServers:
+    """A project's code files do not depend on a language_servers key in its project.yml."""
+
+    @pytest.mark.parametrize("language_servers_entry", ["language_servers: []\n", "language_servers: [go]\n", "languages: [go]\n", ""])
+    def test_code_files_are_the_same_with_any_language_servers_entry(self, tmp_path: Path, language_servers_entry: str) -> None:
+        (tmp_path / "main.go").write_text("package main\n")
+        (tmp_path / "app.py").write_text("x = 1\n")
+        (tmp_path / "README.md").write_text("# readme\n")
+        (tmp_path / ".serena").mkdir()
+        (tmp_path / ".serena" / "project.yml").write_text(f"project_name: example\n{language_servers_entry}")
+
+        project = Project.load(tmp_path, serena_config=create_default_serena_config())
+
+        assert {f.rel_path for f in project.gather_source_files()} == {"main.go", "app.py"}
+
+    def test_saving_keeps_an_existing_language_servers_entry(self, tmp_path: Path) -> None:
+        project_yml = tmp_path / ".serena" / "project.yml"
+        project_yml.parent.mkdir()
+        project_yml.write_text("project_name: example\nlanguage_servers: [go]\n")
+        config = ProjectConfig.load(tmp_path, create_default_serena_config())
+
+        config.read_only = True
+        config.save(str(project_yml))
+
+        saved = load_yaml(str(project_yml))
+        assert saved["language_servers"] == ["go"]
+        assert saved["read_only"] is True
 
 
 class TestProjectConfig:
@@ -172,14 +114,12 @@ class TestProjectConfigLanguageBackend:
     def test_language_backend_defaults_to_none(self):
         config = ProjectConfig(
             project_name="test",
-            language_servers=[LanguageServerId.PYTHON],
         )
         assert config.language_backend is None
 
     def test_language_backend_can_be_set(self):
         config = ProjectConfig(
             project_name="test",
-            language_servers=[LanguageServerId.PYTHON],
             language_backend=BuiltinLanguageBackend.JETBRAINS.get_instance(),
         )
         assert config.language_backend is not None
@@ -188,7 +128,6 @@ class TestProjectConfigLanguageBackend:
     def test_language_backend_roundtrips_through_yaml(self):
         config = ProjectConfig(
             project_name="test",
-            language_servers=[LanguageServerId.PYTHON],
             language_backend=BuiltinLanguageBackend.JETBRAINS.get_instance(),
         )
         d = config._to_yaml_dict()
@@ -197,7 +136,6 @@ class TestProjectConfigLanguageBackend:
     def test_language_backend_none_roundtrips_through_yaml(self):
         config = ProjectConfig(
             project_name="test",
-            language_servers=[LanguageServerId.PYTHON],
         )
         d = config._to_yaml_dict()
         assert d["language_backend"] is None
@@ -207,7 +145,6 @@ class TestProjectConfigLanguageBackend:
         template_path = PROJECT_TEMPLATE_FILE
         data, _ = ProjectConfig._load_yaml_dict(template_path)
         data["project_name"] = "test"
-        data["languages"] = ["python"]
         data["language_backend"] = "JetBrains"
         config = ProjectConfig._from_dict(data, local_override_keys=[])
         assert config.language_backend is not None
@@ -218,7 +155,6 @@ class TestProjectConfigLanguageBackend:
         template_path = PROJECT_TEMPLATE_FILE
         data, _ = ProjectConfig._load_yaml_dict(template_path)
         data["project_name"] = "test"
-        data["languages"] = ["python"]
         data.pop("language_backend", None)
         config = ProjectConfig._from_dict(data, local_override_keys=[])
         assert config.language_backend is None
@@ -229,7 +165,7 @@ class TestAgentInterface:
 
     @staticmethod
     def _project_config(agent_interface: AgentInterface | None) -> ProjectConfig:
-        return ProjectConfig(project_name="test", language_servers=[LanguageServerId.PYTHON], agent_interface=agent_interface)
+        return ProjectConfig(project_name="test", agent_interface=agent_interface)
 
     def test_agent_interface_roundtrips_through_project_yaml(self):
         assert self._project_config(AgentInterface.REPL)._to_yaml_dict()["agent_interface"] == "REPL"
@@ -238,7 +174,6 @@ class TestAgentInterface:
     def test_agent_interface_parsed_from_project_dict(self):
         data, _ = ProjectConfig._load_yaml_dict(PROJECT_TEMPLATE_FILE)
         data["project_name"] = "test"
-        data["languages"] = ["python"]
         data["agent_interface"] = "repl"  # case-insensitive
         assert ProjectConfig._from_dict(data, local_override_keys=[]).agent_interface == AgentInterface.REPL
         data.pop("agent_interface")
@@ -300,7 +235,6 @@ def _make_config_with_project(
         project_root=str(Path(__file__).parent.parent / "resources" / "repos" / "python" / "test_repo"),
         project_config=ProjectConfig(
             project_name=project_name,
-            language_servers=[LanguageServerId.PYTHON],
             language_backend=language_backend.get_instance() if language_backend is not None else None,
         ),
         serena_config=config,
@@ -354,7 +288,6 @@ class TestEffectiveLanguageBackend:
             project_root=str(Path(__file__).parent.parent / "resources" / "repos" / "java" / "test_repo"),
             project_config=ProjectConfig(
                 project_name="jb_proj",
-                language_servers=[LanguageServerId.JAVA],
                 language_backend=BuiltinLanguageBackend.JETBRAINS.get_instance(),
             ),
             serena_config=config,
@@ -376,7 +309,6 @@ class TestEffectiveLanguageBackend:
             project_root=str(Path(__file__).parent.parent / "resources" / "repos" / "java" / "test_repo"),
             project_config=ProjectConfig(
                 project_name="jb_proj",
-                language_servers=[LanguageServerId.JAVA],
                 language_backend=BuiltinLanguageBackend.JETBRAINS.get_instance(),
             ),
             serena_config=config,
@@ -406,7 +338,6 @@ class TestEffectiveLanguageBackend:
             project_root=str(Path(__file__).parent.parent / "resources" / "repos" / "python" / "test_repo"),
             project_config=ProjectConfig(
                 project_name="lsp_proj2",
-                language_servers=[LanguageServerId.PYTHON],
                 language_backend=BuiltinLanguageBackend.LSP.get_instance(),
             ),
             serena_config=config,
@@ -429,7 +360,6 @@ class TestEffectiveLanguageBackend:
             project_root=str(Path(__file__).parent.parent / "resources" / "repos" / "python" / "test_repo"),
             project_config=ProjectConfig(
                 project_name="proj2",
-                language_servers=[LanguageServerId.PYTHON],
                 language_backend=None,
             ),
             serena_config=config,
@@ -529,7 +459,6 @@ class TestProjectSerenaDataFolder:
     def _make_project(self, serena_config: "SerenaConfig | None" = None) -> Project:
         project_config = ProjectConfig(
             project_name="myproject",
-            language_servers=[LanguageServerId.PYTHON],
         )
         project = Project(
             project_root=str(self.project_path),
@@ -928,15 +857,14 @@ class TestProjectConfigActivationCommand:
     def _base_data(self) -> dict:
         data, _ = ProjectConfig._load_yaml_dict(PROJECT_TEMPLATE_FILE)
         data["project_name"] = "test"
-        data["languages"] = ["python"]
         return data
 
     def test_activation_command_defaults_to_none(self):
-        config = ProjectConfig(project_name="test", language_servers=[LanguageServerId.PYTHON])
+        config = ProjectConfig(project_name="test")
         assert config.activation_command is None
 
     def test_activation_command_timeout_default(self):
-        config = ProjectConfig(project_name="test", language_servers=[LanguageServerId.PYTHON])
+        config = ProjectConfig(project_name="test")
         assert config.activation_command_timeout == 180.0
 
     def test_activation_command_parsed_from_dict(self):

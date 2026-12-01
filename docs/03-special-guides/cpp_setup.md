@@ -39,8 +39,6 @@ You can customize this location via project settings:
 
 ```yaml
 # .serena/project.yml
-language_servers:
-  - cpp
 ls_specific_settings:
   cpp:
     compile_commands_dir: custom/rel/path  # defaults to .serena
@@ -77,8 +75,13 @@ choco install ccls
 
 #### Configuration
 
-After installing ccls, configure Serena to use it via project settings (in `.serena/project.yml`)
-by adding `cpp_ccls` to the `language_servers` list. Replace `cpp` with `cpp_ccls` if you already have the `cpp` entry.
+After installing ccls, configure Serena to use it for C/C++ files by giving `cpp_ccls` a priority above `cpp`'s
+in the global configuration:
+
+```yaml
+ls_priorities:
+  cpp_ccls: 3
+```
 
 ccls can handle relative paths in `compile_commands.json`, so no transformation is necessary
 and no transformed `compile_commands.json` file will be created.

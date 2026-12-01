@@ -28,12 +28,8 @@ To explicitly create a project, use the following command while in the project d
     serena project create [options] [project directory]
 
  * The project directory defaults to the current directory if not specified.
- * For an existing project, the programming languages will be detected based on
-   the source files present, and the main language will be activated automatically.
-   If multiple languages are detected, you will be prompted whether you want to enable them.  
- * For an empty project, you can optionally specify one or more languages
-   to be activated explicitly via the `--language` parameter
-   (e.g. `--language python --language typescript`).
+ * No languages need to be chosen: Serena picks the language server for each file from the file's name
+   (see `ls_priorities` in the [global configuration](global-config)) and starts it the first time a file needs it.
  * You can optionally specify a custom project name with `--name my-name`.
  * You can immediately index the project after creation with `--index`.
 
@@ -45,11 +41,6 @@ within the project directory.
 
 The file allows you to configure ...
   * the name by which you want to refer to the project (relevant when telling the LLM to dynamically activate the project)
-  * the set of built-in language servers and explicitly registered external adapters for which servers are spawned
-    (not relevant when using the JetBrains plugin). External adapter IDs become available after their Python package is installed;
-    see [External Language Server Adapters](../03-special-guides/external_language_server_registration.md).
-    The [Dashboard](060_dashboard) can dynamically add or remove built-in language servers and installed, registered external
-    adapters while Serena is running. It does not install adapter packages or offer unregistered adapter IDs.
   * the [language backend](per-project-language-backend) to use for this project (overriding the global setting)
   * the encoding used in source files
   * ignore rules

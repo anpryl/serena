@@ -26,12 +26,12 @@ def make_agent(project_root: Path, language: LanguageServerId, project_name: str
     serena_config = SerenaConfig.from_config_file()
     serena_config.web_dashboard = False
     serena_config.set_builtin_language_backend(BuiltinLanguageBackend.LSP)
+    serena_config.ls_priorities = {language.get_key(): 10}
 
     project = Project(
         project_root=str(project_root),
         project_config=ProjectConfig(
             project_name=project_name,
-            language_servers=[language],
             ignored_paths=[],
             excluded_tools=[],
             read_only=False,

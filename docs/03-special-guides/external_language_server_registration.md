@@ -46,10 +46,6 @@ def register_myls() -> None:
     )
 ```
 
-The registered key `myls` can subsequently be used in a project's configuration file (`project.yml`)
-like any other language server:
-
-```yaml
-language_servers:
-  - myls
-```
+Once registered, the adapter serves the files its matcher accepts, like any other language server.
+Its priority (see `ls_priorities` in the global configuration) decides between it and other language servers
+that accept the same files.

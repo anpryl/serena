@@ -684,10 +684,6 @@ class Project(ToStringMixin):
         :return: the language server manager, which is also stored in the project instance
         """
         try:
-            # ensure that the project configuration, particularly the list of languages is complete,
-            # despite asynchronous first-time project configuration generation (which may not have completed yet)
-            self.project_config.await_asynchronous_completion()
-
             # determine timeout to use for LS calls
             tool_timeout = self.serena_config.tool_timeout
             if tool_timeout is None or tool_timeout < 0:

@@ -24,7 +24,7 @@ def vue_agent() -> Iterator[SerenaAgent]:
     config.ls_priorities = {LanguageServerId.VUE.get_key(): 3}
     project = Project(
         project_root=str(get_repo_path(LanguageServerId.VUE)),
-        project_config=ProjectConfig(project_name="vue_implementations", language_servers=[LanguageServerId.VUE]),
+        project_config=ProjectConfig(project_name="vue_implementations"),
         serena_config=config,
     )
     config.projects = [RegisteredProject.from_project_instance(project)]

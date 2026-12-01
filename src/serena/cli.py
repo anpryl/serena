@@ -835,15 +835,13 @@ class ProjectCommands(AutoRegisteringGroup):
         )
 
     @staticmethod
-    def _create_project(project_path: str, name: str | None, language: tuple[str, ...]) -> RegisteredProject:
+    def _create_project(project_path: str, name: str | None) -> RegisteredProject:
         """
         Helper method to create a project configuration file.
 
         :param project_path: Path to the project directory
         :param name: Optional project name (defaults to directory name if not specified)
-        :param language: Tuple of language names
         :raises FileExistsError: If project.yml already exists
-        :raises ValueError: If an unsupported language is specified
         :return: the RegisteredProject instance
         """
         project_root = Path(project_path).resolve()
@@ -852,27 +850,8 @@ class ProjectCommands(AutoRegisteringGroup):
         if os.path.exists(yml_path):
             raise FileExistsError(f"Project file {yml_path} already exists.")
 
-        languages: list[LanguageServerIdLike] = []
-        if language:
-            registry = LanguageServerRegistry.get_instance()
-            for lang in language:
-                ls_key = lang.lower()
-                try:
-                    languages.append(registry.resolve(ls_key))
-                except ValueError:
-                    raise ValueError(f"Unknown language '{lang}'. Supported: {registry.get_keys()}")
-
-        generated_conf = ProjectConfig.autogenerate(
-            project_root=project_path,
-            serena_config=serena_config,
-            project_name=name,
-            languages=languages if languages else None,
-            interactive=True,
-        )
-        languages_str = (
-            ", ".join([lang.get_key() for lang in generated_conf.language_servers]) if generated_conf.language_servers else "N/A"
-        )
-        click.echo(f"Generated project with language servers {{{languages_str}}} at {yml_path}.")
+        generated_conf = ProjectConfig.autogenerate(project_root=project_path, serena_config=serena_config, project_name=name)
+        click.echo(f"Generated project at {yml_path}; a language server starts for each file type when a file needs it.")
         registered_project = serena_config.get_registered_project(str(project_root))
         if registered_project is None:
             registered_project = RegisteredProject(str(project_root), generated_conf)
@@ -884,14 +863,6 @@ class ProjectCommands(AutoRegisteringGroup):
     @click.command("create", help="Create a new Serena project configuration.", context_settings={"max_content_width": _MAX_CONTENT_WIDTH})
     @click.argument("project_path", type=click.Path(exists=True, file_okay=False), default=os.getcwd())
     @click.option("--name", type=str, default=None, help="Project name; defaults to directory name if not specified.")
-    @click.option(
-        "--ls",
-        "--language",
-        "language",
-        type=str,
-        multiple=True,
-        help="Language server(s); inferred if not specified. Can be passed multiple times.",
-    )
     @click.option("--index", is_flag=True, help="Index the project after creation.")
     @click.option(
         "--log-level",
@@ -900,9 +871,9 @@ class ProjectCommands(AutoRegisteringGroup):
         help="Log level for indexing (only used if --index is set).",
     )
     @click.option("--timeout", type=float, default=10, help="Timeout for indexing a single file (only used if --index is set).")
-    def create(project_path: str, name: str | None, language: tuple[str, ...], index: bool, log_level: str, timeout: float) -> None:
+    def create(project_path: str, name: str | None, index: bool, log_level: str, timeout: float) -> None:
         try:
-            registered_project = ProjectCommands._create_project(project_path, name, language)
+            registered_project = ProjectCommands._create_project(project_path, name)
             if index:
                 click.echo("Indexing project...")
                 ProjectCommands._index_project(registered_project, log_level, timeout=timeout)
@@ -941,28 +912,20 @@ class ProjectCommands(AutoRegisteringGroup):
     @click.argument("project", type=PROJECT_TYPE, default=os.getcwd(), required=False)
     @click.option("--name", type=str, default=None, help="Project name (only used if auto-creating project.yml).")
     @click.option(
-        "--ls",
-        "--language",
-        "language",
-        type=str,
-        multiple=True,
-        help="Language server(s) (only used if auto-creating project.yml). Inferred if not specified.",
-    )
-    @click.option(
         "--log-level",
         type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]),
         default="WARNING",
         help="Log level for indexing.",
     )
     @click.option("--timeout", type=float, default=10, help="Timeout for indexing a single file.")
-    def index(project: str, name: str | None, language: tuple[str, ...], log_level: str, timeout: float) -> None:
+    def index(project: str, name: str | None, log_level: str, timeout: float) -> None:
         serena_config = SerenaConfig.from_config_file()
         registered_project = serena_config.get_registered_project(project, autoregister=True)
         if registered_project is None:
             # Project not found; auto-create it
             click.echo(f"No existing project found for '{project}'. Attempting auto-creation ...")
             try:
-                registered_project = ProjectCommands._create_project(project, name, language)
+                registered_project = ProjectCommands._create_project(project, name)
             except Exception as e:
                 raise click.ClickException(str(e))
 

@@ -5,7 +5,7 @@ Serena comes with built-in tools for monitoring and managing the current session
 * the **Serena Dashboard** (enabled by default)
   
   The dashboard provides detailed information on your Serena session, the current configuration and provides access to logs.
-  Some settings (e.g. the current set of active programming languages) can also be directly modified through the dashboard.
+  Some settings (e.g. the global and project configuration files) can also be directly modified through the dashboard.
 
   The dashboard is supported on all platforms.
 
@@ -34,10 +34,10 @@ but a higher port may be used if the default port is unavailable/multiple instan
 
 The dashboard provides ...
  * a detailed overview of
-   * the current Serena status and configuration (e.g. active tools, active programming languages, enabled modes and contexts, etc.)
+   * the current Serena status and configuration (e.g. active tools, running language servers, enabled modes and contexts, etc.)
    * ongoing and past tool calls (and statistics on tool usage)
  * access to Serena's live logs
- * the ability to modify settings (e.g. the set of active programming languages) on the fly
+ * the ability to modify settings (e.g. memories) on the fly
  * the ability to edit 
    * configuration files (global `serena_config.yml` and project-specific `project.yml`)
    * memories of the current project

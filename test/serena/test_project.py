@@ -9,7 +9,6 @@ import pytest
 
 from serena.config.serena_config import ProjectConfig, SerenaConfig
 from serena.project import Project, merge_ls_specific_settings
-from solidlsp.ls_config import LanguageServerId
 
 
 def _create_test_project(
@@ -20,7 +19,6 @@ def _create_test_project(
     """Helper to create a Project with the given ignored paths configuration."""
     config = ProjectConfig(
         project_name="test_project",
-        language_servers=[LanguageServerId.PYTHON],
         ignored_paths=project_ignored_paths or [],
         ignore_all_files_in_gitignore=False,
     )
@@ -48,7 +46,7 @@ class TestProject:
         # instantiate the project with default ignore settings
         project = Project(
             project_root=str(tmp_path),
-            project_config=ProjectConfig(project_name="test_project", language_servers=[LanguageServerId.PYTHON]),
+            project_config=ProjectConfig(project_name="test_project"),
             serena_config=SerenaConfig().with_headless_mode_overrides(),
         )
 
@@ -209,7 +207,6 @@ class TestProjectIgnoreRulesWithGlobalPathsAndGitignore:
             project_root=str(self.project_path),
             project_config=ProjectConfig(
                 project_name="test_project",
-                language_servers=[LanguageServerId.PYTHON],
                 ignored_paths=[],
                 ignore_all_files_in_gitignore=True,
             ),
@@ -232,7 +229,6 @@ class TestProjectIgnoreRulesWithGlobalPathsAndGitignore:
                 project_root=str(self.project_path),
                 project_config=ProjectConfig(
                     project_name="test_project",
-                    language_servers=[LanguageServerId.PYTHON],
                     ignored_paths=["build\\cache\\"],
                     ignore_all_files_in_gitignore=True,
                 ),
@@ -262,7 +258,6 @@ class TestProjectIgnoreRulesWithGlobalPathsAndGitignore:
             project_root=str(self.project_path),
             project_config=ProjectConfig(
                 project_name="test_project",
-                language_servers=[LanguageServerId.PYTHON],
                 ignored_paths=["build/"] if configuration == "project" else [],
                 ignore_all_files_in_gitignore=True,
             ),
@@ -299,7 +294,6 @@ class TestProjectIgnoreRulesWithGlobalPathsAndGitignore:
             project_root=str(self.project_path),
             project_config=ProjectConfig(
                 project_name="test_project",
-                language_servers=[LanguageServerId.PYTHON],
                 ignored_paths=configured if configuration == "project" else [],
                 ignore_all_files_in_gitignore=True,
             ),
@@ -336,7 +330,6 @@ class TestProjectIgnoreRulesWithGlobalPathsAndGitignore:
             project_root=str(self.project_path),
             project_config=ProjectConfig(
                 project_name="test_project",
-                language_servers=[LanguageServerId.PYTHON],
                 ignored_paths=["build/"],
                 ignore_all_files_in_gitignore=True,
             ),
@@ -353,7 +346,6 @@ class TestProjectIgnoreRulesWithGlobalPathsAndGitignore:
         """Global patterns, project patterns, and .gitignore patterns are all applied together."""
         config = ProjectConfig(
             project_name="test_project",
-            language_servers=[LanguageServerId.PYTHON],
             ignored_paths=["build"],
             ignore_all_files_in_gitignore=True,
         )
@@ -430,7 +422,6 @@ class TestMergeLsSpecificSettings:
         )
         project_config = ProjectConfig(
             project_name="test_project",
-            language_servers=[LanguageServerId.PYTHON],
             ls_specific_settings={"cpp": {"ls_path": "/opt/clangd"}},
         )
         project = Project(

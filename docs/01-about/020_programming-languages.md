@@ -28,6 +28,12 @@ or at least freely available for use.
 We currently provide direct, out-of-the-box support for the programming languages listed below.
 Some languages require additional installations or setup steps, as noted.
 
+Serena chooses the language server for each file from the file's name and starts it the first time a file needs it.
+Where several language servers accept a file, the one with the highest priority serves it.
+Language servers marked as experimental or secondary below, and those for non-programming languages
+(JSON, Markdown, LaTeX, TOML, YAML, Ansible), have priority 0 and serve no file unless you give them a positive
+priority via `ls_priorities` in the [global configuration](global-config); "enabling" a language below means that.
+
 * **Ada / SPARK**  
   (uses AdaCore's [Ada Language Server (ALS)](https://github.com/AdaCore/ada_language_server),
   automatically downloaded; supports `.ads`, `.adb`, and `.ada` files;
@@ -39,10 +45,10 @@ Some languages require additional installations or setup steps, as noted.
 * **Angular**  
   (experimental; requires Node.js + npm, plus `npm install` having been run in the project root so that `@angular/core`
   is resolvable — without it, template-aware features silently return empty;
-  subsumes `typescript` and `html` for `.ts`/`.html` files, so do not also list those)
+  subsumes `typescript` and `html` for `.ts`/`.html` files, so give it a priority above theirs)
 * **Ansible**  
   (experimental; requires Node.js and npm; automatically installs `@ansible/ansible-language-server`;
-  must be explicitly specified in the `language_servers` entry in the `project.yml`; requires `ansible` in PATH for full functionality;
+  must be enabled explicitly, with a priority above `yaml`'s; requires `ansible` in PATH for full functionality;
   the upstream `@ansible/ansible-language-server@1.2.3` supports hover, completion, definition,
   semantic tokens, and validation; document symbols, workspace symbols, references, and rename
   are not supported by this version)
@@ -86,8 +92,8 @@ Some languages require additional installations or setup steps, as noted.
   (requires installation of `gopls`)
 * **GraphQL**  
   (experimental; requires Node.js and npm; automatically installs `graphql-language-service-cli` (`graphql-lsp`) and its
-  `graphql` peer dependency; handles `.graphql` and `.gql` files; must be explicitly specified in the `languages` entry
-  in the `project.yml`. Cross-file navigation — go-to-definition from an operation field into the schema type that
+  `graphql` peer dependency; handles `.graphql` and `.gql` files; must be enabled explicitly.
+  Cross-file navigation — go-to-definition from an operation field into the schema type that
   declares it — requires a [graphql-config](https://the-guild.dev/graphql/config) file
   (`.graphqlrc.yml` / `graphql.config.{yml,yaml,json}`) at the repository root pointing at the schema; without it only
   single-file document symbols are available. Note: the upstream server does not implement `textDocument/references`,
@@ -197,8 +203,7 @@ Some languages require additional installations or setup steps, as noted.
   (experimental; requires the `deno` CLI on PATH — it bundles the language server used here;
   serves Deno TypeScript/JavaScript and understands `npm:` / `jsr:` / `https:` imports and the `Deno.*`
   globals, which the plain TypeScript language server does not; overlaps `typescript` on file extensions,
-  so it is not auto-detected and must be set as the language explicitly — do not also enable `typescript`
-  for the same files)
+  so it must be enabled explicitly, with a priority above `typescript`'s)
 * **VB.NET**  
   (uses the community Roslyn-based [roslyn-vbnet-languageserver](https://github.com/LaunchCG/roslyn-vbnet-languageserver) (language `vbnet`), requiring [.NET v10+](https://dotnet.microsoft.com/en-us/download/dotnet) and, on Windows, `pwsh` ([PowerShell 7+](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows?view=powershell-7.5));
   also handles `.cs` files so mixed VB.NET/C# solutions share one language server instance; for pure C# projects, `csharp` takes precedence)
@@ -208,7 +213,7 @@ Some languages require additional installations or setup steps, as noted.
   (requires Wolfram Mathematica 13.0+ or Wolfram Engine 12.1+; uses the official [WolframResearch LSPServer](https://github.com/WolframResearch/LSPServer) paclet; supports .wl and .wls files; references are within-file only)
 * **YAML**
 * **JSON**  
-  (experimental; must be explicitly added to the languages list; requires Node.js and npm)
+  (experimental; must be enabled explicitly; requires Node.js and npm)
 * **Zig**  
   (requires installation of ZLS - Zig Language Server)
 
