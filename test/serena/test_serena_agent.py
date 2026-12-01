@@ -1386,6 +1386,40 @@ class TestSerenaAgent:
     @pytest.mark.parametrize(
         "serena_agent",
         [
+            pytest.param(LanguageServerId.PYTHON, marks=get_pytest_markers(LanguageServerId.PYTHON), id="python_diagnostics_sample"),
+            pytest.param(
+                LanguageServerId.PYTHON_TY, marks=get_pytest_markers(LanguageServerId.PYTHON_TY), id="python_ty_diagnostics_sample"
+            ),
+        ],
+        indirect=["serena_agent"],
+    )
+    def test_symbol_edit_that_starts_the_language_server_reports_only_new_diagnostics(self, serena_agent: SerenaAgent):
+        """Tests that a symbol-level edit on a file whose language server is not running yet does not report the file's
+        existing diagnostics as new.
+        """
+        relative_path = os.path.join("test_repo", "diagnostics_sample.py")
+        assert serena_agent.get_language_server_manager_or_raise().get_running_language_server(relative_path) is None
+        replace_symbol_body_tool = serena_agent.get_tool(ReplaceSymbolBodyTool)
+        try:
+            replace_symbol_body_tool.ENABLE_DIAGNOSTICS = True
+
+            with project_file_modification_context(serena_agent, relative_path):
+                result = replace_symbol_body_tool.apply(
+                    name_path="broken_consumer",
+                    relative_path=relative_path,
+                    body="""def broken_consumer() -> None:
+    print(another_missing_name)""",
+                )
+
+            diagnostic_messages = json.dumps(parse_edit_diagnostics_result(result)[relative_path])
+            assert "another_missing_name" in diagnostic_messages
+            assert "missing_user" not in diagnostic_messages
+        finally:
+            replace_symbol_body_tool.ENABLE_DIAGNOSTICS = False
+
+    @pytest.mark.parametrize(
+        "serena_agent",
+        [
             pytest.param(
                 LanguageServerId.TYPESCRIPT, marks=get_pytest_markers(LanguageServerId.TYPESCRIPT), id="typescript_ambiguous_regex"
             ),

@@ -371,7 +371,7 @@ class ReplaceSymbolBodyTool(EditingToolWithDiagnostics, EditApiMixin):
             in the programming language, including e.g. the signature line for functions.
             Depending on the language, it may or may not include a preceding docstring or other preceding annotations.
         """
-        with self.diagnostics_context(relative_path) as diagnostics_context:
+        with self.diagnostics_context(relative_path, start_language_servers=True) as diagnostics_context:
             result = self._api().replace_symbol_body(name_path, relative_path, body)
             return diagnostics_context.format_result(result)
 
@@ -396,7 +396,7 @@ class InsertAfterSymbolTool(EditingToolWithDiagnostics, EditApiMixin):
         :param body: the body/content to be inserted. The inserted code shall begin with the next line after
             the symbol.
         """
-        with self.diagnostics_context(relative_path) as diagnostics_context:
+        with self.diagnostics_context(relative_path, start_language_servers=True) as diagnostics_context:
             result = self._api().insert_after_symbol(name_path, relative_path, body)
             return diagnostics_context.format_result(result)
 
@@ -421,7 +421,7 @@ class InsertBeforeSymbolTool(EditingToolWithDiagnostics, EditApiMixin):
         :param relative_path: the relative path to the file containing the symbol
         :param body: the body/content to be inserted before the line in which the referenced symbol is defined
         """
-        with self.diagnostics_context(relative_path) as diagnostics_context:
+        with self.diagnostics_context(relative_path, start_language_servers=True) as diagnostics_context:
             result = self._api().insert_before_symbol(name_path, relative_path, body)
             return diagnostics_context.format_result(result)
 

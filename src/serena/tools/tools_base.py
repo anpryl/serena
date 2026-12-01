@@ -450,16 +450,20 @@ class EditingToolWithDiagnostics(Tool, ToolMarkerCanEdit):
     are then resolved in subsequent edits.
     """
 
-    def diagnostics_context(self, *edited_relative_paths: str) -> DiagnosticsContext:
+    def diagnostics_context(self, *edited_relative_paths: str, start_language_servers: bool = False) -> DiagnosticsContext:
         """
         Creates a context for use with the `with` statement, which captures the diagnostics before the edit,
         such that changes can be reported
 
         :param edited_relative_paths: the relative paths of the files that are to be edited within the context
+        :param start_language_servers: whether to start the language servers of the edited files that are not running
+            before the edit, for an edit that requires them anyway
         :return: a context which captures the diagnostics before the edit, such that changes can be reported
             via `format_result`
         """
-        return DiagnosticsContext(self.agent, *edited_relative_paths, enable=self.ENABLE_DIAGNOSTICS)
+        return DiagnosticsContext(
+            self.agent, *edited_relative_paths, enable=self.ENABLE_DIAGNOSTICS, start_language_servers=start_language_servers
+        )
 
 
 @dataclass(kw_only=True)

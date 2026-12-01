@@ -13,6 +13,7 @@ from solidlsp.lsp_protocol_handler.lsp_types import DiagnosticSeverity
 if TYPE_CHECKING:
     from serena.agent import SerenaAgent
     from serena.symbol import LanguageServerSymbolRetriever
+    from solidlsp import SolidLanguageServer
 
 
 @dataclass(frozen=True)
@@ -59,15 +60,33 @@ class DiagnosticIdentity:
 
 
 class PublishedDiagnosticsSnapshot:
-    def __init__(self, edited_file_paths: Iterable[EditedFilePath], symbol_retriever: "LanguageServerSymbolRetriever"):
+    def __init__(
+        self,
+        edited_file_paths: Iterable[EditedFilePath],
+        symbol_retriever: "LanguageServerSymbolRetriever",
+        start_language_servers: bool = False,
+    ):
+        """
+        :param edited_file_paths: the files that are to be edited
+        :param symbol_retriever: the retriever that provides the language servers of the files
+        :param start_language_servers: whether to start the language servers of the files that are not running, for an
+            edit that requires them anyway; otherwise, a file whose language server is not running is not captured
+        """
         generation_by_after_path: dict[str, int] = {}
         warning_identities_by_before_path: dict[str, set[DiagnosticIdentity]] = {}
 
         for edited_file_path in edited_file_paths:
-            # an edit never starts a language server: only a running one reports diagnostics
-            language_server = symbol_retriever.get_running_language_server(edited_file_path.after_relative_path)
-            if language_server is None:
-                continue
+            language_server: "SolidLanguageServer | None"
+            if start_language_servers:
+                try:
+                    language_server = symbol_retriever.get_language_server(edited_file_path.after_relative_path)
+                except Exception:
+                    # the edit itself reports why the file has no language server
+                    continue
+            else:
+                language_server = symbol_retriever.get_running_language_server(edited_file_path.after_relative_path)
+                if language_server is None:
+                    continue
 
             generation_by_after_path[edited_file_path.after_relative_path] = language_server.get_published_diagnostics_generation(
                 edited_file_path.after_relative_path
@@ -220,7 +239,21 @@ class DiagnosticsContext:
 
     DIAGNOSTICS_KEY = "diagnostics[warning-or-higher]"
 
-    def __init__(self, agent: "SerenaAgent", *edited_relative_paths: str, enable: bool = ENABLE_DIAGNOSTICS_DEFAULT) -> None:
+    def __init__(
+        self,
+        agent: "SerenaAgent",
+        *edited_relative_paths: str,
+        enable: bool = ENABLE_DIAGNOSTICS_DEFAULT,
+        start_language_servers: bool = False,
+    ) -> None:
+        """
+        :param agent: the agent
+        :param edited_relative_paths: the relative paths of the files that are to be edited within the context
+        :param enable: whether to capture and report diagnostics
+        :param start_language_servers: whether to start the language servers of the edited files that are not running
+            before the edit, for an edit that requires them anyway; otherwise, diagnostics are reported only for files
+            whose language server is running before the edit
+        """
         self._is_diagnostics_enabled = enable and agent.get_language_backend()
         self._edited_files = [EditedFilePath(path, path) for path in edited_relative_paths]
         self._before_edit_diagnostics_snapshot: PublishedDiagnosticsSnapshot | None = None
@@ -229,7 +262,9 @@ class DiagnosticsContext:
             from serena.symbol import LanguageServerSymbolRetriever  # local import to avoid a circular dependency
 
             self._symbol_retriever = LanguageServerSymbolRetriever(agent.get_active_project_or_raise())
-            self._before_edit_diagnostics_snapshot = PublishedDiagnosticsSnapshot(self._edited_files, self._symbol_retriever)
+            self._before_edit_diagnostics_snapshot = PublishedDiagnosticsSnapshot(
+                self._edited_files, self._symbol_retriever, start_language_servers=start_language_servers
+            )
 
     def __enter__(self) -> Self:
         return self
