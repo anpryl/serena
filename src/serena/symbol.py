@@ -22,7 +22,7 @@ from solidlsp.ls import ReferenceInSymbol as LSPReferenceInSymbol
 from solidlsp.ls_types import Position, SymbolKind, UnifiedSymbolInformation
 from solidlsp.ls_utils import TextUtils
 
-from .ls_manager import LanguageServerManager
+from .ls_manager import LanguageServerManager, LanguageServerStartFailed
 from .project import Project
 from .util.path_renderer import PathRenderer
 
@@ -582,6 +582,30 @@ class ReferenceInLanguageServerSymbol(ToStringMixin):
         return self.symbol.location.relative_path
 
 
+class FoundSymbols(list[LanguageServerSymbol]):
+    """
+    The symbols found by a search, together with the languages the search could not cover.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.skipped_languages: list[LanguageServerStartFailed] = []
+        """
+        the failed starts of the languages whose files were not searched
+        """
+
+    def describe_skipped_languages(self) -> str | None:
+        """
+        :return: a statement naming each language that was not searched, with the error of its language server's start
+            and when it is retried; None if every language was searched
+        """
+        if not self.skipped_languages:
+            return None
+        lines = [f"Not searched: the files of {len(self.skipped_languages)} language(s), whose language servers failed to start."]
+        lines.extend(f"- {failure}" for failure in self.skipped_languages)
+        return "\n".join(lines)
+
+
 class LanguageServerSymbolRetriever:
     def __init__(self, project: Project) -> None:
         """
@@ -752,12 +776,12 @@ class LanguageServerSymbolRetriever:
         exclude_kinds: Sequence[SymbolKind] | None = None,
         substring_matching: bool = False,
         within_relative_path: str | None = None,
-    ) -> list[LanguageServerSymbol]:
+    ) -> "FoundSymbols":
         """
         Finds all symbols that match the given name path pattern (see class :class:`NamePathMatcher` for details),
         optionally limited to a specific file and filtered by kind.
         """
-        symbols: list[LanguageServerSymbol] = []
+        symbols = FoundSymbols()
         if within_relative_path and os.path.isfile(os.path.join(self.project.project_root, within_relative_path)):
             """
             For a specific file, use get_language_server to select the best LS for the file type
@@ -767,13 +791,15 @@ class LanguageServerSymbolRetriever:
             lang_server = self._ls_manager.get_language_server(within_relative_path)
             symbol_roots_by_server = [lang_server.request_full_symbol_tree(within_relative_path=within_relative_path)]
         else:
+            project_language_servers = self._ls_manager.get_project_language_servers(within_relative_path or None)
+            symbols.skipped_languages.extend(project_language_servers.skipped)
             # each server contributes the files resolved to it only, as several servers may accept the same file
             symbol_roots_by_server = [
                 lang_server.request_full_symbol_tree(
                     within_relative_path=within_relative_path,
                     include_file=functools.partial(self._ls_manager.is_served_by, ls_id=lang_server.ls_id),
                 )
-                for lang_server in self._ls_manager.iter_project_language_servers(within_relative_path or None)
+                for lang_server in project_language_servers.servers
             ]
         for symbol_roots in symbol_roots_by_server:
             for root in symbol_roots:
@@ -802,7 +828,8 @@ class LanguageServerSymbolRetriever:
         if len(symbol_candidates) == 1:
             return symbol_candidates[0]
         elif len(symbol_candidates) == 0:
-            raise ValueError(f"No symbol matching '{name_path_pattern}' found")
+            skipped_languages = symbol_candidates.describe_skipped_languages()
+            raise ValueError(f"No symbol matching '{name_path_pattern}' found" + (f".\n{skipped_languages}" if skipped_languages else ""))
         else:
             # There are multiple candidates.
             # If only one of the candidates has the given pattern as its exact name path, return that one

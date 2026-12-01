@@ -53,15 +53,18 @@ class LspSymbolCollection(RepresentableViaRenderer):
         symbols: list[LanguageServerSymbol],
         renderer: "LspSymbolCollectionRenderer",
         info_by_symbol: dict[LanguageServerSymbol, str] | None = None,
+        incompleteness_note: str | None = None,
     ):
         """
         :param symbols: the list of symbols
         :param renderer: the renderer to use for representing the collection
         :param info_by_symbol: additional (hover-like) info per symbol, if requested
+        :param incompleteness_note: a statement of what the search that found the symbols did not cover, if anything
         """
         super().__init__(renderer)
         self.symbols = symbols
         self.info_by_symbol_ = info_by_symbol or {}
+        self.incompleteness_note_ = incompleteness_note
 
     def __len__(self) -> int:
         return len(self.symbols)
@@ -167,7 +170,10 @@ class LspSymbolCollectionRenderer(Renderer[LspSymbolCollection]):
             return f"Shortened result:\n{TextOutputUtils.to_json(obj.relative_path_to_name_paths_())}"
 
         result = self._to_json(self._group(self.symbol_dicts_(obj.symbols, obj.info_by_symbol_)))
-        return self._limit_length(result, shortened_result_factories=[create_short_result_relative_path_to_name_paths])
+        result = self._limit_length(result, shortened_result_factories=[create_short_result_relative_path_to_name_paths])
+        if obj.incompleteness_note_ is not None:
+            result += f"\n{obj.incompleteness_note_}"
+        return result
 
 
 class LspSymbolRenderer(Renderer[LspSymbol]):
@@ -492,7 +498,8 @@ class LspApi(FacadeApi):
              which allows refining the search. -1 (default) means no limit. Set to 1 to search for a unique symbol.
         :return: the symbols (with locations) matching the name path pattern
         """
-        # Note: file system sync not required; the symbol finder opens all relevant source files explicitly in the case of changes
+        # Note: file system sync not required; the symbol finder opens all relevant source files explicitly in the case of changes,
+        # and a project-wide search polls for new files itself
 
         if relative_path:
             self._get_project().validate_relative_path(relative_path)
@@ -522,7 +529,9 @@ class LspApi(FacadeApi):
             include_info=include_info,
         )
         renderer = LspSymbolCollectionRenderer(self._agent, max_answer_chars, output_params, grouper=self.find_symbol_dict_grouper_)
-        symbol_collection = LspSymbolCollection(symbols, renderer, self._request_info(symbol_retriever, symbols, output_params))
+        symbol_collection = LspSymbolCollection(
+            symbols, renderer, self._request_info(symbol_retriever, symbols, output_params), symbols.describe_skipped_languages()
+        )
 
         # check for max_matches limit exceeded
         n_matches = len(symbols)

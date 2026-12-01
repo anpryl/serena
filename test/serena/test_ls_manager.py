@@ -261,20 +261,41 @@ def test_project_wide_queries_cover_every_language_with_a_file_and_skip_failed_o
     factory.failing = {LanguageServerId.PYTHON}
     manager = _manager(factory, files=["main.go", "flake.nix", "README.md", "app.py"])
 
-    served = {ls.ls_id for ls in manager.iter_project_language_servers()}
+    project_language_servers = manager.get_project_language_servers()
 
-    assert served == {LanguageServerId.GO, LanguageServerId.NIX}
+    assert {ls.ls_id for ls in project_language_servers.servers} == {LanguageServerId.GO, LanguageServerId.NIX}
+    assert [failure.ls_id for failure in project_language_servers.skipped] == [LanguageServerId.PYTHON]
+
+
+@pytest.mark.parametrize("repeated", [False, True], ids=["failing start", "remembered failure"])
+def test_a_project_wide_search_names_each_language_it_did_not_search_with_its_start_error(repeated: bool) -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "app.py"])
+    retriever = LanguageServerSymbolRetriever(cast(Project, project))
+    if repeated:
+        retriever.find("main_fn")
+
+    found = retriever.find("app_fn")
+    with pytest.raises(ValueError) as not_found:
+        retriever.find_unique("app_fn")
+
+    assert list(found) == []
+    for statement in (found.describe_skipped_languages(), str(not_found.value)):
+        assert statement is not None
+        assert "python failed to start: simulated: python cannot start" in statement
+        assert "starts it again on the first call in" in statement
 
 
 def test_project_wide_queries_cover_a_language_whose_first_file_was_created_after_the_last_poll() -> None:
     factory = _FakeLanguageServerFactory()
     project_files = ["main.go"]
     manager = _manager(factory, files=project_files)
-    assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO}
+    assert {ls.ls_id for ls in manager.get_project_language_servers().servers} == {LanguageServerId.GO}
 
     project_files.append("flake.nix")
 
-    assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO, LanguageServerId.NIX}
+    assert {ls.ls_id for ls in manager.get_project_language_servers().servers} == {LanguageServerId.GO, LanguageServerId.NIX}
 
 
 class _GatedResolver(LanguageServerResolver):
@@ -300,7 +321,7 @@ def test_a_language_found_by_a_poll_during_a_project_wide_query_is_covered_by_la
     project_files = ["main.go"]
     manager = _manager(factory, files=project_files, resolver=resolver)
     resolver.armed = True
-    query = _call_in_thread(lambda: list(manager.iter_project_language_servers()))
+    query = _call_in_thread(lambda: list(manager.get_project_language_servers().servers))
     assert resolver.waiting.wait(timeout=5)
 
     project_files.append("flake.nix")
@@ -308,7 +329,7 @@ def test_a_language_found_by_a_poll_during_a_project_wide_query_is_covered_by_la
     resolver.release.set()
     query.join(timeout=5)
 
-    assert {ls.ls_id for ls in manager.iter_project_language_servers()} == {LanguageServerId.GO, LanguageServerId.NIX}
+    assert {ls.ls_id for ls in manager.get_project_language_servers().servers} == {LanguageServerId.GO, LanguageServerId.NIX}
 
 
 @pytest.mark.parametrize("within_relative_path", [None, "web"])
@@ -328,7 +349,7 @@ def test_a_query_within_a_directory_starts_only_the_languages_of_its_files() -> 
     factory = _FakeLanguageServerFactory()
     manager = _manager(factory, files=["cmd/main.go", "flake.nix", "scripts/run.sh"])
 
-    served = {ls.ls_id for ls in manager.iter_project_language_servers("cmd/")}
+    served = {ls.ls_id for ls in manager.get_project_language_servers("cmd/").servers}
 
     assert served == {LanguageServerId.GO}
     assert set(factory.starts) == {LanguageServerId.GO}

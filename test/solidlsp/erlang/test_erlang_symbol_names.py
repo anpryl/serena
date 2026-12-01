@@ -52,7 +52,7 @@ class TestErlangSymbolNames:
             for child in symbol.get("children", []):
                 visit(child)
 
-        for ls in project_with_ls.get_language_server_manager_or_raise().iter_project_language_servers():
+        for ls in project_with_ls.get_language_server_manager_or_raise().get_project_language_servers().servers:
             for root in ls.request_full_symbol_tree():
                 visit(root)
 

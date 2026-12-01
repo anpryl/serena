@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -70,6 +70,22 @@ class SourceFileSnapshot:
     relative_paths: tuple[str, ...]
     """
     the paths of the source files, relative to the project root
+    """
+
+
+@dataclass
+class ProjectLanguageServers:
+    """
+    The language servers of the languages of a project, or of a directory in it.
+    """
+
+    servers: list[SolidLanguageServer] = field(default_factory=list)
+    """
+    the running language servers
+    """
+    skipped: list[LanguageServerStartFailed] = field(default_factory=list)
+    """
+    the failed starts of the languages whose language servers are not running
     """
 
 
@@ -334,29 +350,32 @@ class LanguageServerManager:
         ls_ids = {ls_id for rel_path in relative_paths if (ls_id := self._resolver.resolve(rel_path)) is not None}
         return sorted(ls_ids, key=lambda ls_id: ls_id.get_key())
 
-    def iter_project_language_servers(self, within_relative_path: str | None = None) -> Iterator[SolidLanguageServer]:
+    def get_project_language_servers(self, within_relative_path: str | None = None) -> ProjectLanguageServers:
         """
-        Iterates over the language servers of all languages that serve a file of the project, or of a directory in it,
-        starting the ones that are not running (concurrently). A language whose server fails to start is skipped with a
-        logged warning. The file system is polled first, such that files created since the last poll count.
+        Gets the language servers of all languages that serve a file of the project, or of a directory in it, starting
+        the ones that are not running (concurrently). The file system is polled first, such that files created since
+        the last poll count.
 
         :param within_relative_path: a directory, relative to the project root, whose files determine the languages;
             the whole project if None
+        :return: the running language servers, and the failed starts of the languages whose servers are not running
         """
         self.sync_file_system_changes()
+        result = ProjectLanguageServers()
         starts: list[Future[SolidLanguageServer]] = []
         for ls_id in self._get_project_languages(within_relative_path):
             try:
                 starts.append(self._request_start(ls_id))
             except LanguageServerStartFailed as e:
-                log.warning(f"Skipping language {ls_id.get_key()} in a project-wide query: {e}")
+                result.skipped.append(e)
         for start in starts:
             try:
-                ls = start.result()
+                result.servers.append(start.result())
             except LanguageServerStartFailed as e:
-                log.warning(f"Skipping language {e.ls_id.get_key()} in a project-wide query: {e}")
-                continue
-            yield ls
+                result.skipped.append(e)
+        for failure in result.skipped:
+            log.warning(f"Skipping language {failure.ls_id.get_key()} in a project-wide query: {failure}")
+        return result
 
     def is_served_by(self, relative_path: str, ls_id: LanguageServerIdLike) -> bool:
         """
