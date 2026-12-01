@@ -1,5 +1,6 @@
 """Language servers chosen per file and started on first use, with real language servers."""
 
+import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +14,15 @@ from serena.symbol import LanguageServerSymbolRetriever
 from solidlsp.ls_config import LanguageServerId
 from test.conftest import create_default_serena_config, language_server_tests_enabled
 
+_EXECUTABLES: dict[LanguageServerId, tuple[str, ...]] = {
+    LanguageServerId.GO: ("go", "gopls"),
+    LanguageServerId.NIX: ("nixd",),
+}
+"""
+the executables that a language server needs on the PATH in these tests, for the languages whose tests are enabled
+without them
+"""
+
 _GO_FILES = {
     "go.mod": "module example.com/greeting\n\ngo 1.21\n",
     "main.go": 'package main\n\nfunc GoGreeting() string {\n\treturn "hi"\n}\n\nfunc main() {}\n',
@@ -20,12 +30,17 @@ _GO_FILES = {
 
 
 def _requires(*ls_ids: LanguageServerId) -> Callable[[Callable], Callable]:
-    """Marks a test with the markers of the given languages and skips it where one of their servers is unavailable."""
+    """
+    Marks a test with the markers of the given languages and skips it where one of their servers is unavailable: its
+    tests are disabled, or an executable it needs is not on the PATH.
+    """
 
     def decorate(test: Callable) -> Callable:
         for ls_id in ls_ids:
             test = getattr(pytest.mark, ls_id.get_key())(test)
             test = pytest.mark.skipif(not language_server_tests_enabled(ls_id), reason=f"{ls_id.get_key()} tests are disabled")(test)
+            missing = [executable for executable in _EXECUTABLES.get(ls_id, ()) if shutil.which(executable) is None]
+            test = pytest.mark.skipif(bool(missing), reason=f"{ls_id.get_key()} needs {', '.join(missing)} on the PATH")(test)
         return test
 
     return decorate
