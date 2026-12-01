@@ -17,9 +17,11 @@ from unittest.mock import MagicMock
 import psutil
 import pytest
 
+from serena.agent import SerenaAgent
 from serena.config.serena_config import ProjectConfig, SerenaConfig
 from serena.ls_manager import LanguageServerManager, LanguageServerStartFailed, NoLanguageServerForFile
 from serena.ls_resolver import LanguageServerResolver
+from serena.lsp.lsp_diagnostics import DiagnosticsContext
 from serena.project import Project
 from serena.repl.api.lsp_api import LspApi
 from serena.symbol import LanguageServerSymbol, LanguageServerSymbolRetriever
@@ -83,6 +85,19 @@ class _FakeLanguageServer:
         """Returns one warning on the first line of each file."""
         location_range = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
         return [{"severity": 2, "message": f"{self.ls_id.get_key()} warning in {relative_file_path}", "range": location_range}]
+
+    def get_published_diagnostics_generation(self, relative_file_path: str) -> int:
+        return -1
+
+    def get_cached_published_text_document_diagnostics(self, relative_file_path: str, min_severity: int = 4) -> list[dict] | None:
+        """Returns None, as the server published no diagnostics yet."""
+        return None
+
+    def request_published_text_document_diagnostics(self, relative_file_path: str, **kwargs: Any) -> list[dict] | None:
+        return self.request_text_document_diagnostics(relative_file_path)
+
+    def request_symbol_at_location(self, relative_file_path: str, line: int, column: int) -> dict | None:
+        return None
 
     @contextmanager
     def open_file(self, relative_path: str) -> Iterator[None]:
@@ -465,6 +480,46 @@ def test_a_project_wide_query_whose_language_server_terminated_after_skipping_a_
 
     assert error.value.get_affected_language() == LanguageServerId.GO
     assert "python failed to start: simulated: python cannot start" in str(error.value)
+
+
+def _diagnostics_of_an_edit(project: _FakeProject, relative_path: str, monkeypatch: pytest.MonkeyPatch, baseline_request: Any) -> str:
+    """
+    :param baseline_request: the implementation of the diagnostics request answering for the file before the edit
+    :return: the result of an edit of the file that starts its language server, with the diagnostics it reports as new;
+        after the edit, the server reports the file's one existing warning
+    """
+    after_edit_request = _FakeLanguageServer.request_text_document_diagnostics
+    monkeypatch.setattr(_FakeLanguageServer, "request_text_document_diagnostics", baseline_request)
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    diagnostics_context = DiagnosticsContext(cast(SerenaAgent, agent), relative_path, enable=True, start_language_servers=True)
+    monkeypatch.setattr(_FakeLanguageServer, "request_text_document_diagnostics", after_edit_request)
+    return diagnostics_context.format_result("edited")
+
+
+@pytest.mark.parametrize("baseline_unavailable_by", ["failed request", "no publication in time"])
+def test_an_edit_without_diagnostics_from_before_it_reports_no_existing_diagnostic_as_new(
+    monkeypatch: pytest.MonkeyPatch, baseline_unavailable_by: str
+) -> None:
+    def baseline_request(*args: object, **kwargs: object) -> list[dict]:
+        if baseline_unavailable_by == "failed request":
+            raise TimeoutError("Request timed out (timeout=1)")
+        return []
+
+    project = _project(_FakeLanguageServerFactory(), files=["main.go"])
+
+    result = _diagnostics_of_an_edit(project, "main.go", monkeypatch, baseline_request)
+
+    assert result == "edited"
+
+
+def test_an_edit_of_a_file_published_as_clean_before_it_reports_a_diagnostic_as_new(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_FakeLanguageServer, "get_cached_published_text_document_diagnostics", lambda self, *args, **kwargs: [])
+    project = _project(_FakeLanguageServerFactory(), files=["main.go"])
+
+    result = _diagnostics_of_an_edit(project, "main.go", monkeypatch, _FakeLanguageServer.request_text_document_diagnostics)
+
+    assert "go warning in main.go" in result
 
 
 def test_a_skipped_language_is_named_with_the_reason_its_language_server_failed_a_request_while_starting() -> None:

@@ -98,18 +98,29 @@ class PublishedDiagnosticsSnapshot:
             )
             if cached_diagnostics is None:
                 try:
-                    cached_diagnostics = language_server.request_text_document_diagnostics(
+                    requested_diagnostics = language_server.request_text_document_diagnostics(
                         edited_file_path.before_relative_path,
                         min_severity=2,
                     )
                 except Exception:
-                    cached_diagnostics = []
+                    requested_diagnostics = []
+                # an empty answer is also given when the server answered nothing in time; it shows a clean file only
+                # if the server has published the file's diagnostics
+                cached_diagnostics = requested_diagnostics or language_server.get_cached_published_text_document_diagnostics(
+                    edited_file_path.before_relative_path,
+                    min_severity=2,
+                )
+            if cached_diagnostics is None:
+                continue
             warning_identities_by_before_path[edited_file_path.before_relative_path] = {
-                DiagnosticIdentity.from_diagnostic(diagnostic) for diagnostic in cached_diagnostics or []
+                DiagnosticIdentity.from_diagnostic(diagnostic) for diagnostic in cached_diagnostics
             }
 
         self.generation_by_after_path = generation_by_after_path
         self.warning_identities_by_before_path = warning_identities_by_before_path
+        """
+        the identities of the warnings of each file before the edit, for each file whose diagnostics were obtained
+        """
 
 
 class GroupedDiagnostics:
@@ -182,6 +193,10 @@ class DiagnosticsDiff:
             language_server = symbol_retriever.get_running_language_server(edited_file_path.after_relative_path)
             if language_server is None:
                 continue
+            # without the diagnostics from before the edit, no diagnostic can be told to be new
+            existing_warning_identities = before_snapshot.warning_identities_by_before_path.get(edited_file_path.before_relative_path)
+            if existing_warning_identities is None:
+                continue
 
             published_diagnostics = language_server.request_published_text_document_diagnostics(
                 relative_file_path=edited_file_path.after_relative_path,
@@ -201,9 +216,6 @@ class DiagnosticsDiff:
             if published_diagnostics is None:
                 continue
 
-            existing_warning_identities = before_snapshot.warning_identities_by_before_path.get(
-                edited_file_path.before_relative_path, set()
-            )
             new_warning_identities: set[DiagnosticIdentity] = set()
 
             for diagnostic in published_diagnostics:
