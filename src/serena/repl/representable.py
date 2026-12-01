@@ -31,28 +31,45 @@ class Renderer(Generic[T], ABC):
         self,
         result: str,
         shortened_result_factories: list[Callable[[], str]] | None = None,
-        reserved_chars: int = 0,
+        note: str | None = None,
     ) -> str:
         """Limit the length of the result string, optionally trying progressively shorter versions.
 
         :param result: the full result string
-        :param max_answer_chars: maximum allowed characters. -1 means use the default from config.
         :param shortened_result_factories: optional list of closures, each producing a progressively shorter
             version of the result. They are tried in order until one fits within ``max_answer_chars``.
-        :param reserved_chars: the number of characters of the limit reserved for text that is appended to the result
+        :param note: a statement to append to the result, whose first line must be a complete statement on its own.
+            The combined text stays within the limit: if the result cannot leave room for the whole note, only the
+            note's first line is appended; if not even that leaves room, the answer is the note's first line, cut to
+            the limit.
         :return: the result string, potentially replaced by a shortened version
         """
-        return TextOutputUtils.limit_length(
-            result=result,
-            max_answer_chars=max(self._get_max_answer_chars() - reserved_chars, 1),
-            shortened_result_factories=shortened_result_factories,
-        )
+        max_answer_chars = self._get_max_answer_chars()
+        if note is None:
+            return TextOutputUtils.limit_length(
+                result=result, max_answer_chars=max_answer_chars, shortened_result_factories=shortened_result_factories
+            )
+
+        first_line = note.split("\n", 1)[0]
+        for appended_note in (note, first_line):
+            max_result_chars = max_answer_chars - len(appended_note) - 1
+            if max_result_chars <= 0:
+                continue
+            limited_result = TextOutputUtils.limit_length(
+                result=result, max_answer_chars=max_result_chars, shortened_result_factories=shortened_result_factories
+            )
+            if len(limited_result) <= max_result_chars:
+                return f"{limited_result}\n{appended_note}"
+        return first_line[:max_answer_chars]
 
     def _get_max_answer_chars(self) -> int:
         """
         :return: the effective maximum number of characters, resolving the default from the configuration
         """
-        return self._default_max_answer_chars if self._max_answer_chars == -1 else self._max_answer_chars
+        max_answer_chars = self._default_max_answer_chars if self._max_answer_chars == -1 else self._max_answer_chars
+        if max_answer_chars <= 0:
+            raise ValueError(f"max_answer_chars must be positive; got: {max_answer_chars=}")
+        return max_answer_chars
 
     def _to_json(self, x: Any) -> str:
         return TextOutputUtils.to_json(x)

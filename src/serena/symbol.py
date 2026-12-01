@@ -646,12 +646,13 @@ class FoundSymbols(list[LanguageServerSymbol]):
     def describe_skipped_languages(self) -> str | None:
         """
         :return: a statement naming each language that was not searched, with the error of its language server's start
-            and when it is retried; None if every language was searched
+            and when it is retried, whose first line alone names every such language; None if every language was searched
         """
         if not self.skipped_languages:
             return None
         lines = [
-            f"Not searched: the files of {len(self.skipped_languages)} language(s), whose language servers failed to start; "
+            "Not searched: the files of the languages whose language servers failed to start "
+            f"({', '.join(skipped.language for skipped in self.skipped_languages)}); "
             "restarting the language servers starts them at once."
         ]
         lines.extend(f"- {skipped.describe()}" for skipped in self.skipped_languages)

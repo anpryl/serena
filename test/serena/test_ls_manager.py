@@ -400,6 +400,44 @@ def test_a_long_start_error_of_a_skipped_language_keeps_a_search_result_within_i
         assert "starts it again on the first call in" in rendered
 
 
+@pytest.mark.parametrize(
+    "failing", [{LanguageServerId.PYTHON}, {LanguageServerId.PYTHON, LanguageServerId.NIX}], ids=["one skipped", "two skipped"]
+)
+def test_a_search_result_that_skipped_languages_stays_within_a_small_length_limit_and_names_them(
+    failing: set[LanguageServerId],
+) -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = failing
+    factory.failure_detail = " with params: " + "{'rootUri': 'file:///project'}, " * 100
+    project = _project(factory, files=[f"module{i}.go" for i in range(30)] + ["app.py", "flake.nix"])
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    agent.serena_config.default_max_tool_answer_chars = 10000
+
+    for max_answer_chars in range(1, 1000, 7):
+        rendered = LspApi(agent).find_symbol("_fn", substring_matching=True, max_answer_chars=max_answer_chars).represent()
+
+        assert len(rendered) <= max_answer_chars
+        if max_answer_chars >= 200:
+            for ls_id in failing:
+                assert ls_id.get_key() in rendered
+
+
+@pytest.mark.parametrize("max_answer_chars", [0, -5])
+def test_a_search_result_rejects_a_length_limit_that_is_not_positive(max_answer_chars: int) -> None:
+    factory = _FakeLanguageServerFactory()
+    factory.failing = {LanguageServerId.PYTHON}
+    project = _project(factory, files=["main.go", "app.py"])
+    agent = MagicMock()
+    agent.get_active_project_or_raise.return_value = project
+    agent.serena_config.default_max_tool_answer_chars = 10000
+
+    found = LspApi(agent).find_symbol("_fn", substring_matching=True, max_answer_chars=max_answer_chars)
+
+    with pytest.raises(ValueError, match="max_answer_chars must be positive"):
+        found.represent()
+
+
 def test_project_wide_queries_cover_a_language_whose_first_file_was_created_after_the_last_poll() -> None:
     factory = _FakeLanguageServerFactory()
     project_files = ["main.go"]

@@ -170,12 +170,10 @@ class LspSymbolCollectionRenderer(Renderer[LspSymbolCollection]):
         def create_short_result_relative_path_to_name_paths() -> str:
             return f"Shortened result:\n{TextOutputUtils.to_json(obj.relative_path_to_name_paths_())}"
 
-        note = "" if obj.incompleteness_note_ is None else f"\n{obj.incompleteness_note_}"
         result = self._to_json(self._group(self.symbol_dicts_(obj.symbols, obj.info_by_symbol_)))
-        result = self._limit_length(
-            result, shortened_result_factories=[create_short_result_relative_path_to_name_paths], reserved_chars=len(note)
+        return self._limit_length(
+            result, shortened_result_factories=[create_short_result_relative_path_to_name_paths], note=obj.incompleteness_note_
         )
-        return result + note
 
 
 class LspSymbolRenderer(Renderer[LspSymbol]):
