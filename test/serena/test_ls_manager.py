@@ -31,6 +31,8 @@ class _FakeLanguageServer:
         self.ls_id = ls_id
         self.spawn_process = spawn_process
         self.project_files = project_files or []
+        self.start_gate: threading.Event | None = None
+        self.start_entered = threading.Event()
         self.proc: subprocess.Popen | None = None
         self.cache_saves = 0
         self._running = False
@@ -65,6 +67,9 @@ class _FakeLanguageServer:
     def start(self) -> "_FakeLanguageServer":
         if self.spawn_process:
             self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(100)"])
+        if self.start_gate is not None:
+            self.start_entered.set()
+            self.start_gate.wait(timeout=10)
         self._running = True
         return self
 
@@ -95,6 +100,7 @@ class _FakeLanguageServerFactory:
         self.spawn_process = spawn_process
         self.failing: set[LanguageServerId] = set()
         self.gate: threading.Event | None = None
+        self.start_gate: threading.Event | None = None
         self.start_began = threading.Event()
         self.starts: Counter[LanguageServerId] = Counter()
         self.created: list[_FakeLanguageServer] = []
@@ -108,6 +114,7 @@ class _FakeLanguageServerFactory:
         if ls_id in self.failing:
             raise RuntimeError(f"simulated: {ls_id.get_key()} cannot start")
         ls = _FakeLanguageServer(ls_id, self.spawn_process, self.project_files)
+        ls.start_gate = self.start_gate
         self.created.append(ls)
         return ls
 
@@ -532,3 +539,33 @@ def test_stop_all_releases_processes_of_exited_server_without_restarting_it(mana
 
     assert m.factory.created == [m.exited], "an exited server should not be restarted only to be stopped"
     assert m.exited_proc.poll() is not None, "the exited server's surviving process should be stopped"
+
+
+def test_stopping_all_servers_stops_a_server_whose_start_has_not_returned(_cleanup_leftover_pids) -> None:
+    factory = _FakeLanguageServerFactory(spawn_process=True)
+    factory.start_gate = threading.Event()
+    manager = _manager(factory)
+    errors: list[Exception] = []
+
+    def call() -> None:
+        try:
+            manager.get_language_server("main.go")
+        except Exception as e:
+            errors.append(e)
+
+    caller = _call_in_thread(call)
+    assert factory.start_began.wait(timeout=5)
+    for _ in range(50):
+        if factory.created and factory.created[0].start_entered.is_set():
+            break
+        time.sleep(0.1)
+    starting = factory.created[0]
+    assert starting.proc is not None
+    _cleanup_leftover_pids.append(starting.proc.pid)
+
+    manager.stop_all()
+
+    assert starting.proc.poll() is not None, "the process of a start that has not returned should be stopped"
+    factory.start_gate.set()
+    caller.join(timeout=5)
+    assert len(errors) == 1

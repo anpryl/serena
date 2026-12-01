@@ -183,6 +183,10 @@ class LanguageServerManager:
         self._running: dict[LanguageServerIdLike, SolidLanguageServer] = {}
         self._failed: dict[LanguageServerIdLike, LanguageServerManager._StartFailure] = {}
         self._starting: dict[LanguageServerIdLike, Future[SolidLanguageServer]] = {}
+        self._starting_instances: dict[LanguageServerIdLike, SolidLanguageServer] = {}
+        """
+        the created language servers whose start has not returned yet
+        """
         self._project_languages: LanguageServerManager._ProjectLanguages | None = None
         self._is_stopped = False
         self._last_cache_save_time: float | None = None
@@ -275,6 +279,8 @@ class LanguageServerManager:
                     self._stop_language_server(replaced)
                 with LogTime(f"Language server startup (ls_id={ls_id.get_key()})", logger=log):
                     ls = self._language_server_factory.create_language_server(ls_id)
+                    with self._lock:
+                        self._starting_instances[ls_id] = ls
                     ls.start()
                     if not ls.is_running():
                         raise RuntimeError(f"Failed to start the language server {ls_id.get_key()}")
@@ -283,11 +289,13 @@ class LanguageServerManager:
                 with self._lock:
                     self._failed[ls_id] = self._StartFailure(e, time.monotonic())
                     del self._starting[ls_id]
+                    self._starting_instances.pop(ls_id, None)
                 future.set_exception(LanguageServerStartFailed(ls_id, e, self._RETRY_DELAY))
                 return
 
             with self._lock:
                 del self._starting[ls_id]
+                self._starting_instances.pop(ls_id, None)
                 is_stopped = self._is_stopped
                 if not is_stopped:
                     self._running[ls_id] = ls
@@ -410,8 +418,8 @@ class LanguageServerManager:
 
     def stop_all(self, save_cache: bool = False, timeout: float = 2.0) -> None:
         """
-        Stops all language servers, including the ones that exited but may have left processes behind, and makes
-        starts in progress stop their servers once started.
+        Stops all language servers, including the ones that exited but may have left processes behind and the ones
+        whose start is still in progress, which may never return; starts in progress stop their servers once started.
 
         :param save_cache: whether to save the cache before stopping
         :param timeout: timeout for shutdown of each language server
@@ -420,8 +428,11 @@ class LanguageServerManager:
             self._is_stopped = True
             servers = list(self._running.values())
             self._running.clear()
+            starting_servers = list(self._starting_instances.values())
         for ls in servers:
             self._stop_language_server(ls, save_cache=save_cache, timeout=timeout)
+        for ls in starting_servers:
+            self._stop_language_server(ls, timeout=timeout)
 
     def save_all_caches(self) -> None:
         """
