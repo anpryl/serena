@@ -184,7 +184,8 @@ If fulfilling a task requires a single agent to edit code in multiple projects, 
 i.e. a folder that contains all the projects as sub-folders, and open that monorepo folder as a project in Serena.
 You may also use symbolic links to create a monorepo folder if the projects are located in different places on your filesystem.
 
-If several languages are used across the projects, specify all of them as needed when using the LSP backend;
+If several languages are used across the projects, the LSP backend needs no configuration for this: it starts the language server of each file type
+the first time a file of that type needs one. Where several language servers support the same file type, `ls_priorities` in the [global configuration](global-config) decides which one serves it.
 For JetBrains mode, make sure that your IDE is configured to work with all the languages used across the projects (e.g. by installing the respective language plugins).
 
 (query-projects)=
