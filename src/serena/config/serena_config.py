@@ -34,9 +34,10 @@ from serena.constants import (
     SERENA_FILE_ENCODING,
     SERENA_MANAGED_DIR_NAME,
 )
+from serena.ls_resolver import LanguageServerResolver
 from serena.util.text_utils import GlobMatcher
 from serena.util.yaml import YamlCommentNormalisation, load_yaml, normalise_yaml_comments, save_yaml, transfer_yaml_comments
-from solidlsp.ls_config import LanguageServerIdLike
+from solidlsp.ls_config import LanguageServerIdLike, LanguageServerRegistry
 
 from ..analytics import RegisteredTokenCountEstimator
 from ..language_backend import BuiltinLanguageBackend, LanguageBackend, LanguageBackendRegistry
@@ -508,6 +509,7 @@ class ProjectConfig(SharedConfig, ModeSelectionDefinitionWithAddedModes):
                 ", ".join(ignored_keys),
                 yaml_path,
             )
+            cls._warn_about_unused_listed_language_servers([yaml_data[key] for key in ignored_keys], serena_config, str(yaml_path))
 
         # apply overrides from project.local.yml, if present
         local_yaml_path = cls._project_local_yml_path(str(yaml_path))
@@ -532,6 +534,33 @@ class ProjectConfig(SharedConfig, ModeSelectionDefinitionWithAddedModes):
             project_config.save(str(yaml_path), save_project_local_yml=False)
 
         return project_config
+
+    @staticmethod
+    def _warn_about_unused_listed_language_servers(listed_values: list[Any], serena_config: "SerenaConfig", yaml_path: str) -> None:
+        """
+        Logs a warning for each language server named in the ignored language lists of a project file that now serves
+        none of its files, such that a project that chose a non-default server learns how to choose it again.
+
+        :param listed_values: the values of the ignored keys: language server keys, lists of them, or lists of
+            mappings with a `name` key
+        :param serena_config: the global configuration, whose priorities decide the language servers
+        :param yaml_path: the path of the project file
+        """
+        keys: list[str] = []
+        for value in listed_values:
+            for entry in value if isinstance(value, list) else [value]:
+                key = entry.get("name") if isinstance(entry, dict) else entry
+                if isinstance(key, str):
+                    keys.append(key)
+        registry = LanguageServerRegistry.get_instance()
+        resolver = LanguageServerResolver(registry, serena_config)
+        for key in dict.fromkeys(keys):
+            try:
+                ls_id = registry.resolve(key.lower())
+            except ValueError:
+                continue
+            if (statement := resolver.describe_unused(ls_id)) is not None:
+                log.warning("%s lists the language server %s. %s", yaml_path, key, statement)
 
     def save(self, project_yml_path: str, save_project_local_yml: bool = True) -> None:
         """

@@ -101,6 +101,39 @@ class TestProjectConfigIgnoresLanguageServers:
         assert saved["language_servers"] == ["go"]
         assert saved["read_only"] is True
 
+    @staticmethod
+    def _load_warnings(tmp_path: Path, language_servers_entry: str, caplog: pytest.LogCaptureFixture) -> list[str]:
+        project_yml = tmp_path / ".serena" / "project.yml"
+        project_yml.parent.mkdir()
+        project_yml.write_text(f"project_name: example\n{language_servers_entry}")
+        with caplog.at_level(logging.WARNING, logger="serena.config.serena_config"):
+            ProjectConfig.load(tmp_path, create_default_serena_config())
+        return [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+
+    @pytest.mark.parametrize(
+        ("language_servers_entry", "expected"),
+        [
+            ("language_servers: [python_jedi]\n", "served by python. Set `ls_priorities: {python_jedi: 3}`"),
+            ("languages:\n  - angular\n", "served by typescript. Set `ls_priorities: {angular: 3}`"),
+            ("language_servers: [lua_emmylua]\n", "served by lua. Set `ls_priorities: {lua_emmylua: 3}`"),
+        ],
+    )
+    def test_a_listed_server_that_no_longer_serves_its_files_is_named_with_the_setting_that_restores_it(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, language_servers_entry: str, expected: str
+    ) -> None:
+        warnings = self._load_warnings(tmp_path, language_servers_entry, caplog)
+
+        assert len(warnings) == 1
+        assert expected in warnings[0]
+
+    @pytest.mark.parametrize(
+        "language_servers_entry", ["language_servers: [python, go]\n", "language_servers: [vue]\n", "languages: [nonexistent]\n"]
+    )
+    def test_a_listed_server_that_still_serves_files_is_not_warned_about(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, language_servers_entry: str
+    ) -> None:
+        assert self._load_warnings(tmp_path, language_servers_entry, caplog) == []
+
 
 class TestProjectConfig:
     def test_template_is_complete(self):

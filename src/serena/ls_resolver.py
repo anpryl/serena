@@ -107,3 +107,20 @@ class LanguageServerResolver:
         :return: the sorted file extensions that some candidate accepts
         """
         return sorted({ext for ls_id in self._candidates for ext in self._get_extensions(ls_id)})
+
+    def describe_unused(self, ls_id: LanguageServerIdLike) -> str | None:
+        """
+        :param ls_id: a language server
+        :return: a statement that the language server serves none of the files it accepts, naming the servers that serve
+            them instead and the `ls_priorities` setting that makes it serve them; None if it serves some of them
+        """
+        chosen_by_extension = {ext: self.resolve(f"file{ext}") for ext in self._get_extensions(ls_id)}
+        if ls_id in chosen_by_extension.values():
+            return None
+        chosen = {chosen_ls_id for chosen_ls_id in chosen_by_extension.values() if chosen_ls_id is not None}
+        required_priority = max((self._priorities[chosen_ls_id] for chosen_ls_id in chosen), default=0) + 1
+        served_by = ", ".join(sorted(chosen_ls_id.get_key() for chosen_ls_id in chosen)) or "no language server"
+        return (
+            f"The language server {ls_id.get_key()} serves none of its files, which are served by {served_by}. "
+            f"Set `ls_priorities: {{{ls_id.get_key()}: {required_priority}}}` in the global Serena configuration to use it."
+        )
