@@ -127,9 +127,13 @@ class MemorySecretScanner:
         try:
             report_path = os.path.join(scan_dir, "report.json")
             result = self._run_gitleaks(content, scan_dir, report_path)
-            report = Path(report_path).read_bytes() if os.path.exists(report_path) else None
+            report = self._read_report(report_path)
         finally:
-            shutil.rmtree(scan_dir, ignore_errors=True)
+            is_removed = self._remove_scan_dir(scan_dir)
+        if not is_removed:
+            raise self._scan_error(
+                f"the secret scanner's report could not be removed; delete {scan_dir} by hand (gitleaks exit code {result.returncode})"
+            )
 
         # gitleaks skips input that carries a binary file signature at a fixed offset, which the preamble does not
         # prevent, and says so only at debug level
@@ -138,7 +142,7 @@ class MemorySecretScanner:
                 f"gitleaks treated the memory as a binary file and did not scan it (gitleaks exit code {result.returncode})"
             )
         if report is None:
-            raise self._scan_error(f"the secret scanner wrote no report (gitleaks exit code {result.returncode})")
+            raise self._scan_error(f"the secret scanner wrote no readable report (gitleaks exit code {result.returncode})")
         findings = self._parse_report(report)
         if findings is None:
             raise self._scan_error(
@@ -184,6 +188,30 @@ class MemorySecretScanner:
             reason = f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds"
         # raised outside the except blocks, so that the exception caught there does not become its context
         raise self._scan_error(reason)
+
+    @staticmethod
+    def _read_report(report_path: str) -> bytes | None:
+        """
+        :param report_path: the path gitleaks was told to write its report to
+        :return: the report, or None if it is missing or cannot be read
+        """
+        # None instead of raising, so that the scanner error raised for it has no exception as its context
+        try:
+            return Path(report_path).read_bytes()
+        except OSError:
+            return None
+
+    @staticmethod
+    def _remove_scan_dir(scan_dir: str) -> bool:
+        """
+        :param scan_dir: the private directory gitleaks ran in
+        :return: whether it was removed, with the report it holds
+        """
+        try:
+            shutil.rmtree(scan_dir)
+        except OSError:
+            return False
+        return True
 
     @staticmethod
     def _parse_report(report: bytes) -> list[_Finding] | None:

@@ -408,6 +408,10 @@ class _FakeGitleaks:
     times_out: bool = False
     fails_when_input_contains: bytes | None = None
     """makes a run whose input holds these bytes exit with 2"""
+    report_is_unreadable: bool = False
+    """puts a directory where the report belongs, so that reading the report fails"""
+    leaves_undeletable_file: bool = False
+    """leaves a file in a read-only subdirectory of the report's directory, so that removing that directory fails"""
     report_dir_modes: list[int] = field(default_factory=list)
     """the permission bits of the directory holding the report, one entry per run"""
 
@@ -417,7 +421,14 @@ class _FakeGitleaks:
             returncode = 2
         report_path = command[command.index("--report-path") + 1]
         self.report_dir_modes.append(stat.S_IMODE(os.stat(os.path.dirname(report_path)).st_mode))
-        if self.report is None:
+        if self.leaves_undeletable_file:
+            locked_dir = Path(os.path.dirname(report_path)) / "locked"
+            locked_dir.mkdir()
+            (locked_dir / "file").write_bytes(b"")
+            locked_dir.chmod(0o500)
+        if self.report_is_unreadable:
+            Path(report_path).mkdir()
+        elif self.report is None:
             Path(report_path).unlink(missing_ok=True)
         else:
             Path(report_path).write_bytes(self.report if isinstance(self.report, bytes) else self.report.encode())
@@ -852,6 +863,40 @@ class TestMemoryWritesRejectSecrets:
         with pytest.raises(MemorySecretScanError):
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_report_that_cannot_be_read_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(report_is_unreadable=True))
+
+        with pytest.raises(MemorySecretScanError, match="exit code 0") as exc_info:
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert exc_info.value.__context__ is None
+        assert exc_info.value.__cause__ is None
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a directory that its owner cannot write")
+    @pytest.mark.parametrize(
+        "fake",
+        [_FakeGitleaks(leaves_undeletable_file=True), _FakeGitleaks(returncode=1, report=_FINDING_REPORT, leaves_undeletable_file=True)],
+        ids=["clean", "finding"],
+    )
+    def test_report_directory_that_cannot_be_removed_raises_scan_error(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, fake: _FakeGitleaks
+    ) -> None:
+        shared_tmp = tmp_path / "shared-tmp"
+        shared_tmp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(shared_tmp))
+        self._use_fake_scanner(monkeypatch, fake)
+
+        try:
+            with pytest.raises(MemorySecretScanError, match="could not be removed") as exc_info:
+                fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+        finally:
+            for locked_dir in shared_tmp.glob("*/locked"):
+                locked_dir.chmod(0o700)
+
+        assert exc_info.value.__context__ is None
         assert not fs_manager.get_memory_file_path("notes").exists()
 
     def test_scanner_that_skips_the_memory_as_binary_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
