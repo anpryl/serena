@@ -61,13 +61,24 @@ class MemorySecretScanner:
     """
 
     _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+    _PREAMBLE = "serena memory secret scan"
+    """a harmless first line, so that gitleaks never takes the added lines for a binary file by their first bytes"""
 
     @staticmethod
     def _added_lines(old_content: str | None, new_content: str) -> list[_AddedLine]:
-        old_lines = set((old_content or "").splitlines())
+        # split on LF only: str.splitlines also splits on characters such as U+2028, which would change both
+        # the scanned text and the line numbers
+        old_lines = set(old_content.split("\n")) if old_content is not None else set()
         return [
-            _AddedLine(line_number, text) for line_number, text in enumerate(new_content.splitlines(), start=1) if text not in old_lines
+            _AddedLine(line_number, text)
+            for line_number, text in enumerate(new_content.split("\n"), start=1)
+            if text and text not in old_lines
         ]
+
+    @classmethod
+    def _scanner_input(cls, added_lines: list[_AddedLine]) -> str:
+        lines = [cls._PREAMBLE] + [line.text.replace("\x00", " ") for line in added_lines]
+        return "\n".join(lines) + "\n"
 
     def check(self, old_content: str | None, new_content: str) -> None:
         """
@@ -92,7 +103,7 @@ class MemorySecretScanner:
             try:
                 result = subprocess.run(
                     command,
-                    input="\n".join(line.text for line in added_lines) + "\n",
+                    input=self._scanner_input(added_lines),
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -115,7 +126,8 @@ class MemorySecretScanner:
                 f"Memory not written: the secret scanner failed (gitleaks exit code {result.returncode}): {stderr}. "
                 "Memory writes are blocked until the scanner works."
             )
-        locations = ", ".join(f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 1].line_number}" for finding in findings)
+        # StartLine is 1-based and counts the preamble
+        locations = ", ".join(f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 2].line_number}" for finding in findings)
         raise MemorySecretFoundError(
             f"Memory not written: it adds what looks like a secret ({locations}). "
             "Never store a secret's value in a memory; name where the secret lives instead (a sops key path, a Bitwarden item). "
