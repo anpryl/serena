@@ -495,6 +495,51 @@ class TestMemoryWritesRejectSecrets:
 
         assert fs_manager.list_memories().get_full_list() == []
 
+    @staticmethod
+    def _files_under(directory: Path) -> set[Path]:
+        return {path.relative_to(directory) for path in directory.rglob("*")}
+
+    @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.parametrize("scope", ["", "global/"], ids=["project", "global"])
+    def test_save_memory_whose_folder_is_named_like_a_secret_creates_no_folder(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, scope: str
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        files_before = self._files_under(tmp_path)
+
+        with pytest.raises(MemorySecretFoundError, match="bitlocker-recovery-key at line 1"):
+            fs_manager.save_memory(scope + "-".join(["123456"] * 8) + "/notes", "clean notes\n", is_tool_context=False)
+
+        assert self._files_under(tmp_path) == files_before
+
+    @pytest.mark.parametrize("scope", ["", "global/"], ids=["project", "global"])
+    def test_save_memory_under_a_new_folder_creates_no_folder_when_the_scanner_fails(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, scope: str
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=2))
+        files_before = self._files_under(tmp_path)
+
+        with pytest.raises(MemorySecretScanError):
+            fs_manager.save_memory(scope + "topic/notes", "clean notes\n", is_tool_context=False)
+
+        assert self._files_under(tmp_path) == files_before
+
+    @pytest.mark.parametrize("scope", ["", "global/"], ids=["project", "global"])
+    def test_save_memory_under_a_new_folder_creates_the_folder(self, fs_manager: MemoryManager, tmp_path, monkeypatch, scope: str) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks())
+
+        fs_manager.save_memory(scope + "topic/sub/notes", "clean notes\n", is_tool_context=False)
+
+        assert fs_manager.load_memory(scope + "topic/sub/notes") == "clean notes\n"
+
     @pytest.mark.usefixtures("gitleaks")
     def test_edit_memory_adding_password_raises_and_leaves_file_unchanged(self, fs_manager: MemoryManager) -> None:
         original = "# Wifi\nthe router password lives in sops under wifi/router\n"
