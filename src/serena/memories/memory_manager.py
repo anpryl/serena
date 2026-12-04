@@ -50,8 +50,9 @@ class MemorySecretScanError(Exception):
 @dataclass(frozen=True)
 class _FindingKey:
     rule_id: str
-    match: str = field(repr=False)
-    """the matched text, unredacted, which must never reach an error, a log line or an exception"""
+    secret: str = field(repr=False)
+    """the secret gitleaks extracted, unredacted, which must never reach an error, a log line or an exception.
+    Not the whole match, which also holds the text around the secret, so that editing that text is no added secret."""
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,8 @@ class MemorySecretScanner:
     Checks the secrets a memory write adds, using gitleaks.
 
     The new content is scanned whole, so that a secret is seen together with the lines around it, and so is the old
-    content: a finding counts as added when its rule and matched text occur more often in the new content than in the
-    old. Thus, a memory that already holds a secret can still be edited.
+    content: a finding counts as added when its rule and secret occur more often in the new content than in the old.
+    Thus, a memory that already holds a secret can still be edited, its line included, as long as the secret stays.
     Scanning is off while :data:`GITLEAKS_COMMAND` is None.
     """
 
@@ -182,7 +183,7 @@ class MemorySecretScanner:
             if not isinstance(entries, list):
                 raise TypeError
             # StartLine is 1-based and counts the preamble
-            return [_Finding(_FindingKey(entry["RuleID"], entry["Match"]), entry["StartLine"] - 1) for entry in entries]
+            return [_Finding(_FindingKey(entry["RuleID"], entry["Secret"]), entry["StartLine"] - 1) for entry in entries]
         except (ValueError, TypeError, KeyError):
             # no exception chaining: a JSONDecodeError keeps the whole report, secrets included
             raise self._scan_error(

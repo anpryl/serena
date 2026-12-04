@@ -383,6 +383,7 @@ regex = '''\\b\\d{6}(?:-\\d{6}){7}\\b'''
 """
 
 _FAKE_PASSWORD = "fake-not-a-secret-0000"
+_FAKE_API_KEY = "Zk3pQ9vL2mX8rT5wY7nB4cJ6hD1sF0gA"
 
 _FINDING_REPORT = (
     f'[{{"RuleID": "prose-password", "Match": "password: \\"{_FAKE_PASSWORD}\\"", "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]'
@@ -566,6 +567,45 @@ class TestMemoryWritesRejectSecrets:
         )
 
         assert "The router is in the hallway." in fs_manager.load_memory("wifi")
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_clean_save_of_the_read_content_over_a_crlf_memory_holding_a_password_succeeds(self, fs_manager: MemoryManager) -> None:
+        path = fs_manager.get_memory_file_path("wifi")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f'# Wifi\r\nthe router password:\r\n"{_FAKE_PASSWORD}"\r\n'.encode())
+
+        fs_manager.save_memory("wifi", fs_manager.load_memory("wifi") + "The router is in the hallway.\n", is_tool_context=False)
+
+        assert "The router is in the hallway." in fs_manager.load_memory("wifi")
+
+    @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.parametrize(
+        ("old_line", "new_line"),
+        [
+            (f"api_key = {_FAKE_API_KEY}", f"api_key = {_FAKE_API_KEY} (old)"),
+            (f"my_api_key = {_FAKE_API_KEY}", f"old_api_key = {_FAKE_API_KEY}"),
+            (f'the router password: "{_FAKE_PASSWORD}"', f'the old router passphrase: "{_FAKE_PASSWORD}"'),
+        ],
+        ids=["trailing-comment", "renamed-api-key", "renamed-password-word"],
+    )
+    def test_editing_the_line_of_an_existing_secret_but_not_the_secret_succeeds(
+        self, fs_manager: MemoryManager, old_line: str, new_line: str
+    ) -> None:
+        self._write_unscanned(fs_manager, "notes", f"# Notes\n{old_line}\n")
+
+        fs_manager.save_memory("notes", f"# Notes\n{new_line}\n", is_tool_context=False)
+
+        assert fs_manager.load_memory("notes") == f"# Notes\n{new_line}\n"
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_rotating_an_existing_password_raises(self, fs_manager: MemoryManager) -> None:
+        original = f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n'
+        self._write_unscanned(fs_manager, "wifi", original)
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.save_memory("wifi", '# Wifi\nthe router password: "fake-not-a-secret-1111"\n', is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == original
 
     @pytest.mark.usefixtures("gitleaks")
     def test_replacing_the_value_under_a_kept_password_key_raises(self, fs_manager: MemoryManager) -> None:
