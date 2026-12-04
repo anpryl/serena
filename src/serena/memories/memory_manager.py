@@ -584,6 +584,7 @@ class MemoryManager:
         # applied, leaving the memory graph half-updated
         memories_list = self.list_memories()
         source_names = sorted(memories_list.memories) if is_tool_context else memories_list.get_full_list()
+        old_path = self.get_memory_file_path(old_name)
         rewrites: dict[str, str] = {}
         total_updates = 0
         for memory_name in source_names:
@@ -591,16 +592,16 @@ class MemoryManager:
             updated_content, n_replacements = self.rename_references_to_memory(content, old_name, new_name)
             if n_replacements > 0:
                 scanner.check(content, updated_content)
-                rewrites[memory_name] = updated_content
+                # the renamed memory's own rewrite goes to its new name; it is found by its file, since old_name
+                # may spell the listed name differently (a `./` segment, another case on a case-insensitive file system)
+                is_renamed_memory = old_path.exists() and self.get_memory_file_path(memory_name).samefile(old_path)
+                rewrites[new_name if is_renamed_memory else memory_name] = updated_content
                 total_updates += n_replacements
 
         renaming_message = self.move_memory(old_name, new_name, is_tool_context=is_tool_context)
 
-        # write the checked rewrites, the renamed memory's own under its new name
-        sanitized_old_name = self._sanitize_name(old_name)
         for memory_name, updated_content in rewrites.items():
-            target_name = new_name if memory_name == sanitized_old_name else memory_name
-            self.save_memory(target_name, updated_content, is_tool_context=is_tool_context, scan_for_secrets=False)
+            self.save_memory(memory_name, updated_content, is_tool_context=is_tool_context, scan_for_secrets=False)
         return renaming_message, total_updates
 
     def edit_memory(

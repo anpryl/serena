@@ -779,6 +779,23 @@ class TestMemoryWritesRejectSecrets:
         assert fs_manager.load_memory("auth/signin") == "# login notes, see `mem:auth/signin`\n"
         assert fs_manager.list_memories().get_full_list() == ["auth/signin"]
 
+    @pytest.mark.parametrize("old_name", ["auth/./login", "Auth/Login"], ids=["dot-segment", "case-variant"])
+    def test_rename_by_another_spelling_of_the_name_rewrites_the_renamed_memory_itself(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, old_name: str
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", f"# login notes, see `mem:{old_name}`\n")
+        if not fs_manager.get_memory_file_path(old_name).exists():
+            pytest.skip("the file system tells names apart by case")
+
+        _, n_updated = fs_manager.rename_memory_and_propagate_references(old_name, "auth/signin", is_tool_context=False)
+
+        assert n_updated == 1
+        assert fs_manager.load_memory("auth/signin") == "# login notes, see `mem:auth/signin`\n"
+        assert fs_manager.list_memories().get_full_list() == ["auth/signin"]
+
     def test_rename_with_a_failing_scanner_raises_and_changes_nothing(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
         global_dir = tmp_path / "global"
         global_dir.mkdir()
