@@ -6,6 +6,7 @@ import logging
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -19,6 +20,7 @@ from test.serena.test_memories_manager import _FAKE_PASSWORD, _GITLEAKS_CONFIG
 
 _BITLOCKER_KEY = "-".join(["123456"] * 8)
 _NEEDLE = "lives in sops under wifi/router"
+_GROUP_NAME = "routerAdminPassHunter2"
 
 
 class _CapturedLog:
@@ -46,7 +48,10 @@ def agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SerenaAge
     monkeypatch.setattr(MemoryManager, "_global_memory_dir", tmp_path / "global")
     project_dir = tmp_path / "project"
     project_dir.mkdir()
-    agent = SerenaAgent(project=str(project_dir), serena_config=create_default_serena_config())
+    serena_config = create_default_serena_config()
+    serena_config.read_only_memory_patterns = ["locked/.*"]
+    serena_config.ignored_memory_patterns = ["hidden/.*"]
+    agent = SerenaAgent(project=str(project_dir), serena_config=serena_config)
     agent.execute_task(lambda: None)
     yield agent
     agent.on_shutdown(timeout=5)
@@ -73,8 +78,8 @@ def _write(agent: SerenaAgent, name: str, content: str) -> str:
     return agent.get_tool(WriteMemoryTool).apply_ex(memory_name=name, content=content)
 
 
-def _edit(agent: SerenaAgent, name: str, needle: str, repl: str) -> str:
-    return agent.get_tool(EditMemoryTool).apply_ex(memory_name=name, needle=needle, repl=repl, mode="literal")
+def _edit(agent: SerenaAgent, name: str, needle: str, repl: str, mode: Literal["literal", "regex"] = "literal") -> str:
+    return agent.get_tool(EditMemoryTool).apply_ex(memory_name=name, needle=needle, repl=repl, mode=mode)
 
 
 def test_accepted_writes_log_no_content(agent: SerenaAgent, captured_log: _CapturedLog) -> None:
@@ -105,3 +110,52 @@ def test_refused_writes_log_no_content_and_no_new_name(agent: SerenaAgent, captu
     assert _FAKE_PASSWORD not in log_text
     assert _NEEDLE not in log_text
     assert _BITLOCKER_KEY not in log_text
+
+
+@pytest.mark.parametrize(
+    ("name", "max_chars", "problem"),
+    [
+        (f"{_BITLOCKER_KEY}//notes", -1, "empty path segments"),
+        (f"{_BITLOCKER_KEY}/", -1, "empty path segments"),
+        (f"{_BITLOCKER_KEY}/../notes", -1, "'..'"),
+        (f"locked/{_BITLOCKER_KEY}", -1, "read_only"),
+        (f"hidden/{_BITLOCKER_KEY}", -1, "ignored_memory_patterns"),
+        (_BITLOCKER_KEY, 5, "too long"),
+    ],
+    ids=["empty segment", "trailing slash", "parent segment", "read-only", "ignored", "too long"],
+)
+def test_refused_write_names_its_problem_without_the_name(
+    agent: SerenaAgent, captured_log: _CapturedLog, name: str, max_chars: int, problem: str
+) -> None:
+    result = agent.get_tool(WriteMemoryTool).apply_ex(memory_name=name, content="clean notes\n", max_chars=max_chars)
+
+    assert problem in result
+    assert _BITLOCKER_KEY not in result
+    assert _BITLOCKER_KEY not in captured_log.text()
+
+
+def test_refused_rename_names_its_problem_without_the_new_name(agent: SerenaAgent, captured_log: _CapturedLog) -> None:
+    _write(agent, "wifi", "# Wifi\n")
+
+    result = agent.get_tool(RenameMemoryTool).apply_ex(old_name="wifi", new_name=f"{_BITLOCKER_KEY}//notes")
+
+    assert "empty path segments" in result
+    assert _BITLOCKER_KEY not in result
+    assert _BITLOCKER_KEY not in captured_log.text()
+
+
+@pytest.mark.parametrize(
+    "needle",
+    [f"(?P<{_GROUP_NAME}>a)(?P<{_GROUP_NAME}>b)", f"(?P<{_BITLOCKER_KEY}>a)"],
+    ids=["duplicate group name", "invalid group name"],
+)
+def test_invalid_edit_needle_is_reported_without_its_text(agent: SerenaAgent, captured_log: _CapturedLog, needle: str) -> None:
+    _write(agent, "wifi", "# Wifi\n")
+
+    result = _edit(agent, "wifi", needle, "b", mode="regex")
+
+    assert "regular expression" in result
+    log_text = captured_log.text()
+    for value in (_GROUP_NAME, _BITLOCKER_KEY):
+        assert value not in result
+        assert value not in log_text

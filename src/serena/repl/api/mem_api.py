@@ -103,9 +103,7 @@ class MemoryApi(FacadeApi):
         if max_chars == -1:
             max_chars = self._agent.serena_config.default_max_tool_answer_chars
         if len(content) > max_chars:
-            raise ValueError(
-                f"Content for {memory_name} is too long. Max length is {max_chars} characters. Please make the content shorter."
-            )
+            raise ValueError(f"Content is too long. Max length is {max_chars} characters. Please make the content shorter.")
         return self._get_memory_manager().save_memory(memory_name, content, is_tool_context=True)
 
     @facade_method(can_edit=True, corresponding_tool=EditMemoryTool)

@@ -290,8 +290,8 @@ class MemoryManager:
     def _check_not_ignored(self, name: str) -> None:
         if self._is_ignored_memory(name):
             raise ValueError(
-                f"Memory '{name}' matches an ignored_memory_patterns pattern and cannot be accessed. "
-                f"Use the read_file tool on the raw file path instead."
+                "The memory name matches an ignored_memory_patterns pattern and cannot be accessed. "
+                "Use the read_file tool on the raw file path instead."
             )
 
     def _is_global(self, name: str) -> bool:
@@ -393,7 +393,7 @@ class MemoryManager:
         candidate = subdir / filename
         base_norm = Path(os.path.normpath(base_dir))
         if not Path(os.path.normpath(candidate)).is_relative_to(base_norm):
-            raise ValueError(f"Memory name resolves outside the memories directory. Got: {'/'.join(parts)}")
+            raise ValueError("Memory name resolves outside the memories directory.")
         return candidate
 
     def get_memory_file_path(self, name: str) -> Path:
@@ -401,13 +401,13 @@ class MemoryManager:
         parts = name.split("/")
 
         if ".." in parts:
-            raise ValueError(f"Memory name cannot contain '..' segments. Got: {name}")
+            raise ValueError("Memory name cannot contain '..' segments.")
 
         # Reject absolute names and empty path segments: pathlib discards the base directory when
         # joined with an absolute path (e.g. "/etc/cron.d/backdoor" would reset to "/etc/cron.d"),
         # letting a memory name escape the sandbox. A leading "/" produces an empty first segment.
         if os.path.isabs(name) or "" in parts:
-            raise ValueError(f"Memory name cannot be absolute or contain empty path segments. Got: {name}")
+            raise ValueError("Memory name cannot be absolute or contain empty path segments.")
 
         if self._is_global(name):
             if name == self.GLOBAL_TOPIC:
@@ -425,7 +425,7 @@ class MemoryManager:
     def _check_write_access(self, name: str, is_tool_context: bool) -> None:
         # in tool context, memories can be read-only
         if is_tool_context and self._is_read_only_memory(name):
-            raise PermissionError(f"Attempted to write to read_only memory: '{name}')")
+            raise PermissionError("Attempted to write to a read_only memory.")
 
     def load_memory(self, name: str) -> str:
         name = self._sanitize_name(name)
@@ -588,7 +588,7 @@ class MemoryManager:
         if not old_path.exists():
             raise FileNotFoundError(f"Memory {old_name} not found.")
         if new_path.exists():
-            raise FileExistsError(f"Memory {new_name} already exists.")
+            raise FileExistsError("A memory with the new name already exists.")
 
         new_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(old_path, new_path)
@@ -676,11 +676,19 @@ class MemoryManager:
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
         if not memory_file_path.exists():
-            raise FileNotFoundError(f"Memory {name} not found.")
+            raise FileNotFoundError("Memory not found.")
         with open(memory_file_path, encoding=self._encoding) as f:
             original_content = f.read()
         replacer = ContentReplacer(mode=mode, allow_multiple_occurrences=allow_multiple_occurrences, regex_multiline=regex_multiline)
-        updated_content = replacer.replace(original_content, needle, repl)
+        needle_error = None
+        try:
+            updated_content = replacer.replace(original_content, needle, repl)
+        except re.error as e:
+            needle_error = f"The needle is not a valid regular expression (error at position {e.pos})."
+        # raised outside the except block, so that the re.error, whose message quotes the needle's group names, is not
+        # logged as this error's context
+        if needle_error is not None:
+            raise ValueError(needle_error) from None
         MemorySecretScanner().check(original_content, updated_content)
         write_file_atomic(str(memory_file_path), updated_content, encoding=self._encoding)
         return f"Memory {name} edited successfully."
