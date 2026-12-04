@@ -87,7 +87,8 @@ class MemorySecretScanner:
         :param old_content: the memory's current content; None or empty for a new memory
         :param new_content: the content about to be written
         :raises MemorySecretFoundError: if the new content holds what looks like a secret that the old content does not
-        :raises MemorySecretScanError: if gitleaks is missing, fails or times out
+        :raises MemorySecretScanError: if gitleaks is missing, fails, times out, skips the content as binary, or writes a
+            report that is not a list of findings or does not agree with its exit code
         """
         if not self.is_enabled():
             return
@@ -114,8 +115,6 @@ class MemorySecretScanner:
         )
 
     def _scan(self, content: str) -> list[_Finding]:
-        assert GITLEAKS_COMMAND is not None
-
         # gitleaks runs in a private directory (mode 0700) that holds its report and nothing else:
         # - the report holds the secrets unredacted, and gitleaks deletes a report file that exists and recreates it
         #   with the default mode, so only the directory keeps it private; gitleaks writes no report to /dev/stdout
@@ -125,70 +124,89 @@ class MemorySecretScanner:
         scan_dir = tempfile.mkdtemp(prefix="serena-gitleaks-")
         try:
             report_path = os.path.join(scan_dir, "report.json")
-            command = [
-                GITLEAKS_COMMAND,
-                "stdin",
-                "--no-banner",
-                "--log-level",
-                "debug",
-                "--ignore-gitleaks-allow",
-                "--gitleaks-ignore-path",
-                scan_dir,
-                "--report-format",
-                "json",
-                "--report-path",
-                report_path,
-            ]
-            if GITLEAKS_CONFIG_PATH is not None:
-                command += ["-c", GITLEAKS_CONFIG_PATH]
-            try:
-                # the scanner's output never reaches an error: gitleaks can echo a whole inline config, credentials included
-                result = subprocess.run(
-                    command,
-                    input=f"{self._PREAMBLE}\n{content}".encode(),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    cwd=scan_dir,
-                    timeout=GITLEAKS_TIMEOUT_SECONDS,
-                    check=False,
-                )
-            except FileNotFoundError as e:
-                raise self._scan_error(f"the secret scanner '{GITLEAKS_COMMAND}' was not found") from e
-            except subprocess.TimeoutExpired:
-                raise self._scan_error(f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds") from None
-            try:
-                report = Path(report_path).read_text(encoding="utf-8")
-            except FileNotFoundError:
-                report = None
+            result = self._run_gitleaks(content, scan_dir, report_path)
+            report = Path(report_path).read_bytes() if os.path.exists(report_path) else None
         finally:
             shutil.rmtree(scan_dir, ignore_errors=True)
 
         # gitleaks skips input that carries a binary file signature at a fixed offset, which the preamble does not
         # prevent, and says so only at debug level
         if b"skipping binary file" in result.stderr:
-            raise self._scan_error("gitleaks treated the memory as a binary file and did not scan it")
+            raise self._scan_error(
+                f"gitleaks treated the memory as a binary file and did not scan it (gitleaks exit code {result.returncode})"
+            )
         if report is None:
             raise self._scan_error(f"the secret scanner wrote no report (gitleaks exit code {result.returncode})")
-        if result.returncode == 0:
-            return []
-        # gitleaks also exits with 1 on a fatal error, so only a report listing findings counts as findings
-        findings = self._parse_report(report, result.returncode) if result.returncode == 1 and report.strip() else []
-        if not findings:
+        findings = self._parse_report(report)
+        if findings is None:
+            raise self._scan_error(
+                f"the secret scanner wrote a report that is not a list of findings (gitleaks exit code {result.returncode})"
+            )
+        # gitleaks exits with 1 on findings but also on a fatal error, so the exit code and the report must agree
+        if result.returncode != (1 if findings else 0):
             raise self._scan_error(f"the secret scanner failed (gitleaks exit code {result.returncode}); run gitleaks by hand to see why")
         return findings
 
-    def _parse_report(self, report: str, returncode: int) -> list[_Finding]:
+    def _run_gitleaks(self, content: str, scan_dir: str, report_path: str) -> subprocess.CompletedProcess[bytes]:
+        assert GITLEAKS_COMMAND is not None
+        command = [
+            GITLEAKS_COMMAND,
+            "stdin",
+            "--no-banner",
+            "--log-level",
+            "debug",
+            "--ignore-gitleaks-allow",
+            "--gitleaks-ignore-path",
+            scan_dir,
+            "--report-format",
+            "json",
+            "--report-path",
+            report_path,
+        ]
+        if GITLEAKS_CONFIG_PATH is not None:
+            command += ["-c", GITLEAKS_CONFIG_PATH]
         try:
-            entries = json.loads(report)
-            if not isinstance(entries, list):
-                raise TypeError
+            # the scanner's output never reaches an error: gitleaks can echo a whole inline config, credentials included
+            return subprocess.run(
+                command,
+                input=f"{self._PREAMBLE}\n{content}".encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                cwd=scan_dir,
+                timeout=GITLEAKS_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except FileNotFoundError:
+            reason = f"the secret scanner '{GITLEAKS_COMMAND}' was not found"
+        except subprocess.TimeoutExpired:
+            reason = f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds"
+        # raised outside the except blocks, so that the exception caught there does not become its context
+        raise self._scan_error(reason)
+
+    @staticmethod
+    def _parse_report(report: bytes) -> list[_Finding] | None:
+        """
+        :param report: the JSON report gitleaks wrote
+        :return: the findings it lists, or None if it is not a list of findings
+        """
+        # every failure returns None instead of raising, since an exception raised here would keep the report, secrets
+        # included, reachable from the scanner error as its context
+        try:
+            entries = json.loads(report.decode("utf-8"))
+        except ValueError:
+            return None
+        if not isinstance(entries, list):
+            return None
+        findings = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return None
+            rule_id, secret, start_line = entry.get("RuleID"), entry.get("Secret"), entry.get("StartLine")
+            if not isinstance(rule_id, str) or not isinstance(secret, str) or type(start_line) is not int:
+                return None
             # StartLine is 1-based and counts the preamble
-            return [_Finding(_FindingKey(entry["RuleID"], entry["Secret"]), entry["StartLine"] - 1) for entry in entries]
-        except (ValueError, TypeError, KeyError):
-            # no exception chaining: a JSONDecodeError keeps the whole report, secrets included
-            raise self._scan_error(
-                f"the secret scanner wrote a report that is not a list of findings (gitleaks exit code {returncode})"
-            ) from None
+            findings.append(_Finding(_FindingKey(rule_id, secret), start_line - 1))
+        return findings
 
     @staticmethod
     def _scan_error(reason: str) -> MemorySecretScanError:

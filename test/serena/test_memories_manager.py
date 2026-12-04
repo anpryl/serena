@@ -397,7 +397,7 @@ class _FakeGitleaks:
     """
 
     returncode: int = 0
-    report: str | None = "[]"
+    report: str | bytes | None = "[]"
     """the report to write, also before a timeout; None removes the report file"""
     stderr: bytes = b""
     times_out: bool = False
@@ -410,8 +410,7 @@ class _FakeGitleaks:
         if self.report is None:
             Path(report_path).unlink(missing_ok=True)
         else:
-            with open(report_path, "w", encoding="utf-8") as f:
-                f.write(self.report)
+            Path(report_path).write_bytes(self.report if isinstance(self.report, bytes) else self.report.encode())
         if self.times_out:
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
         return subprocess.CompletedProcess(command, self.returncode, stdout=None, stderr=self.stderr)
@@ -751,7 +750,7 @@ class TestMemoryWritesRejectSecrets:
     def test_scanner_that_skips_the_memory_as_binary_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
         self._use_fake_scanner(monkeypatch, _FakeGitleaks(stderr=b"DBG skipping binary file mime_type=application/x-tar\n"))
 
-        with pytest.raises(MemorySecretScanError, match="binary"):
+        with pytest.raises(MemorySecretScanError, match="binary.*exit code 0"):
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
         assert not fs_manager.get_memory_file_path("notes").exists()
@@ -759,20 +758,66 @@ class TestMemoryWritesRejectSecrets:
     @pytest.mark.parametrize(
         "report",
         [
-            f'[{{"RuleID": "prose-password", "Match": "password: \\"{_FAKE_PASSWORD}',
-            f'{{"Match": "password: \\"{_FAKE_PASSWORD}\\""}}',
+            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}',
+            f'{{"Secret": "{_FAKE_PASSWORD}"}}',
             f'["password: \\"{_FAKE_PASSWORD}\\""]',
+            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}é'.encode()[:-1],
+            f'[{{"RuleID": "prose-password", "Secret": ["{_FAKE_PASSWORD}"], "StartLine": 2}}]',
+            f'[{{"RuleID": 5, "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]',
+            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}", "StartLine": "2"}}]',
+            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}", "StartLine": true}}]',
+            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}"}}]',
         ],
-        ids=["truncated", "not-a-list", "not-findings"],
+        ids=[
+            "truncated",
+            "not-a-list",
+            "not-findings",
+            "not-utf8",
+            "secret-not-a-string",
+            "rule-not-a-string",
+            "line-a-string",
+            "line-a-bool",
+            "line-missing",
+        ],
     )
-    def test_malformed_report_raises_scan_error_without_its_contents(self, fs_manager: MemoryManager, monkeypatch, report: str) -> None:
+    def test_malformed_report_raises_scan_error_without_its_contents(
+        self, fs_manager: MemoryManager, monkeypatch, report: str | bytes
+    ) -> None:
         self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=1, report=report))
 
-        with pytest.raises(MemorySecretScanError) as exc_info:
+        with pytest.raises(MemorySecretScanError, match="exit code 1") as exc_info:
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
         assert _FAKE_PASSWORD not in str(exc_info.value)
+        assert exc_info.value.__context__ is None
+        assert exc_info.value.__cause__ is None
         assert not fs_manager.get_memory_file_path("notes").exists()
+
+    @pytest.mark.parametrize("report", ["", "[", "{}", _FINDING_REPORT], ids=["empty", "truncated", "not-a-list", "findings"])
+    def test_clean_exit_without_an_empty_findings_list_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch, report: str) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=0, report=report))
+
+        with pytest.raises(MemorySecretScanError, match="exit code 0"):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_findings_exit_with_an_empty_findings_list_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=1, report="[]"))
+
+        with pytest.raises(MemorySecretScanError, match="exit code 1"):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_finding_raises_without_a_chained_exception(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=1, report=_FINDING_REPORT))
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 1") as exc_info:
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert exc_info.value.__context__ is None
+        assert exc_info.value.__cause__ is None
 
     def test_scanner_timeout_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
         self._use_fake_scanner(monkeypatch, _FakeGitleaks(times_out=True))
