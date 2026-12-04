@@ -13,7 +13,7 @@ import pytest
 from serena.agent import SerenaAgent
 from serena.memories import memory_manager
 from serena.project import MemoryManager
-from serena.tools import EditMemoryTool, RenameMemoryTool, WriteMemoryTool
+from serena.tools import EditMemoryTool, ReadMemoryTool, RenameMemoryTool, WriteMemoryTool
 from serena.util.logging import MemoryLogHandler
 from test.conftest import create_default_serena_config
 from test.serena.test_memories_manager import _FAKE_PASSWORD, _GITLEAKS_CONFIG
@@ -110,6 +110,18 @@ def test_refused_writes_log_no_content_and_no_new_name(agent: SerenaAgent, captu
     assert _FAKE_PASSWORD not in log_text
     assert _NEEDLE not in log_text
     assert _BITLOCKER_KEY not in log_text
+
+
+def test_read_returns_the_whole_memory_and_logs_none_of_it(agent: SerenaAgent, captured_log: _CapturedLog) -> None:
+    content = f'# Router\nthe admin password: "{_FAKE_PASSWORD}"\n'
+    _write(agent, "router", content)
+
+    result = agent.get_tool(ReadMemoryTool).apply_ex(memory_name="router")
+
+    assert result == content
+    log_text = captured_log.text()
+    assert "read_memory: " in log_text
+    assert _FAKE_PASSWORD not in log_text
 
 
 @pytest.mark.parametrize(
