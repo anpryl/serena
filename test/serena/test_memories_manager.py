@@ -696,6 +696,18 @@ class TestMemoryWritesRejectSecrets:
 
         assert fs_manager.load_memory("wifi") == content
 
+    @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a file that its owner cannot read")
+    def test_save_over_a_write_only_memory_succeeds_when_scanning_is_off(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", None)
+        self._write_unscanned(fs_manager, "notes", "old notes\n")
+        path = fs_manager.get_memory_file_path("notes")
+        path.chmod(0o200)
+
+        fs_manager.save_memory("notes", "new notes\n", is_tool_context=False)
+
+        path.chmod(0o600)
+        assert fs_manager.load_memory("notes") == "new notes\n"
+
 
 class TestListMemoriesFollowsSymlinks:
     """Regression: memories reachable only through a directory symlink (e.g. a monorepo whose

@@ -74,6 +74,13 @@ class MemorySecretScanner:
     _PREAMBLE = "serena memory secret scan"
     """a harmless first line, so that gitleaks never takes the content for a binary file by its first bytes"""
 
+    @staticmethod
+    def is_enabled() -> bool:
+        """
+        :return: whether scanning is on, which it is while :data:`GITLEAKS_COMMAND` is set
+        """
+        return GITLEAKS_COMMAND is not None
+
     def check(self, old_content: str | None, new_content: str) -> None:
         """
         :param old_content: the memory's current content; None or empty for a new memory
@@ -81,7 +88,7 @@ class MemorySecretScanner:
         :raises MemorySecretFoundError: if the new content holds what looks like a secret that the old content does not
         :raises MemorySecretScanError: if gitleaks is missing, fails or times out
         """
-        if GITLEAKS_COMMAND is None:
+        if not self.is_enabled():
             return
         new_findings = self._scan(new_content)
         if not new_findings:
@@ -380,7 +387,7 @@ class MemoryManager:
         self._check_not_ignored(name)
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
-        if scan_for_secrets:
+        if scan_for_secrets and MemorySecretScanner.is_enabled():
             old_content = None
             if memory_file_path.exists():
                 try:
