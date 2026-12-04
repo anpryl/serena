@@ -4,12 +4,15 @@ require touching the filesystem (in particular, :meth:`rename_references_to_memo
 and :meth:`_prepare_name`).
 """
 
+import contextlib
 import os
 import shutil
 import stat
 import subprocess
 import sys
-from dataclasses import dataclass
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
 
@@ -381,6 +384,10 @@ regex = '''\\b\\d{6}(?:-\\d{6}){7}\\b'''
 
 _FAKE_PASSWORD = "fake-not-a-secret-0000"
 
+_FINDING_REPORT = (
+    f'[{{"RuleID": "prose-password", "Match": "password: \\"{_FAKE_PASSWORD}\\"", "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]'
+)
+
 
 @dataclass
 class _FakeGitleaks:
@@ -390,19 +397,22 @@ class _FakeGitleaks:
 
     returncode: int = 0
     report: str | None = "[]"
-    """the report to write; None removes the report file"""
+    """the report to write, also before a timeout; None removes the report file"""
     stderr: bytes = b""
     times_out: bool = False
+    report_dir_modes: list[int] = field(default_factory=list)
+    """the permission bits of the directory holding the report, one entry per run"""
 
     def __call__(self, command: list[str], **kwargs) -> subprocess.CompletedProcess:
-        if self.times_out:
-            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
         report_path = command[command.index("--report-path") + 1]
+        self.report_dir_modes.append(stat.S_IMODE(os.stat(os.path.dirname(report_path)).st_mode))
         if self.report is None:
-            os.remove(report_path)
+            Path(report_path).unlink(missing_ok=True)
         else:
             with open(report_path, "w", encoding="utf-8") as f:
                 f.write(self.report)
+        if self.times_out:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
         return subprocess.CompletedProcess(command, self.returncode, stdout=None, stderr=self.stderr)
 
 
@@ -731,6 +741,30 @@ class TestMemoryWritesRejectSecrets:
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
         assert not fs_manager.get_memory_file_path("notes").exists()
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX permission bits")
+    @pytest.mark.parametrize(
+        "fake",
+        [
+            _FakeGitleaks(),
+            _FakeGitleaks(returncode=1, report=_FINDING_REPORT),
+            _FakeGitleaks(returncode=2),
+            _FakeGitleaks(times_out=True),
+        ],
+        ids=["clean", "finding", "scanner-failure", "timeout"],
+    )
+    def test_report_is_private_and_removed(self, fs_manager: MemoryManager, tmp_path, monkeypatch, fake: _FakeGitleaks) -> None:
+        shared_tmp = tmp_path / "shared-tmp"
+        shared_tmp.mkdir()
+        shared_tmp.chmod(0o1777)
+        monkeypatch.setattr(tempfile, "tempdir", str(shared_tmp))
+        self._use_fake_scanner(monkeypatch, fake)
+
+        with contextlib.suppress(MemorySecretFoundError, MemorySecretScanError):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert fake.report_dir_modes == [0o700]
+        assert list(shared_tmp.iterdir()) == []
 
     @pytest.mark.usefixtures("gitleaks")
     def test_missing_config_file_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:

@@ -115,31 +115,31 @@ class MemorySecretScanner:
     def _scan(self, content: str) -> list[_Finding]:
         assert GITLEAKS_COMMAND is not None
 
-        # run gitleaks with its report in a private temporary file: the report holds the secrets unredacted, and gitleaks
-        # writes no report to /dev/stdout
-        fd, report_path = tempfile.mkstemp(prefix="serena-gitleaks-", suffix=".json")
-        os.close(fd)
-        # the escapes an agent could add are not honoured: `gitleaks:allow` comments in the memory, and a .gitleaksignore,
-        # which gitleaks stdin reads from its working directory even when --gitleaks-ignore-path points elsewhere, so
-        # gitleaks runs in an empty directory
-        empty_dir = tempfile.mkdtemp(prefix="serena-gitleaks-")
-        command = [
-            GITLEAKS_COMMAND,
-            "stdin",
-            "--no-banner",
-            "--log-level",
-            "debug",
-            "--ignore-gitleaks-allow",
-            "--gitleaks-ignore-path",
-            empty_dir,
-            "--report-format",
-            "json",
-            "--report-path",
-            report_path,
-        ]
-        if GITLEAKS_CONFIG_PATH is not None:
-            command += ["-c", GITLEAKS_CONFIG_PATH]
+        # gitleaks runs in a private directory (mode 0700) that holds its report and nothing else:
+        # - the report holds the secrets unredacted, and gitleaks deletes a report file that exists and recreates it
+        #   with the default mode, so only the directory keeps it private; gitleaks writes no report to /dev/stdout
+        # - the escapes an agent could add are not honoured: `gitleaks:allow` comments in the memory, and a
+        #   .gitleaksignore, which gitleaks stdin reads from its working directory even when --gitleaks-ignore-path
+        #   points elsewhere
+        scan_dir = tempfile.mkdtemp(prefix="serena-gitleaks-")
         try:
+            report_path = os.path.join(scan_dir, "report.json")
+            command = [
+                GITLEAKS_COMMAND,
+                "stdin",
+                "--no-banner",
+                "--log-level",
+                "debug",
+                "--ignore-gitleaks-allow",
+                "--gitleaks-ignore-path",
+                scan_dir,
+                "--report-format",
+                "json",
+                "--report-path",
+                report_path,
+            ]
+            if GITLEAKS_CONFIG_PATH is not None:
+                command += ["-c", GITLEAKS_CONFIG_PATH]
             try:
                 # the scanner's output never reaches an error: gitleaks can echo a whole inline config, credentials included
                 result = subprocess.run(
@@ -147,7 +147,7 @@ class MemorySecretScanner:
                     input=f"{self._PREAMBLE}\n{content}".encode(),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
-                    cwd=empty_dir,
+                    cwd=scan_dir,
                     timeout=GITLEAKS_TIMEOUT_SECONDS,
                     check=False,
                 )
@@ -160,8 +160,7 @@ class MemorySecretScanner:
             except FileNotFoundError:
                 report = None
         finally:
-            Path(report_path).unlink(missing_ok=True)
-            shutil.rmtree(empty_dir, ignore_errors=True)
+            shutil.rmtree(scan_dir, ignore_errors=True)
 
         # gitleaks skips input that carries a binary file signature at a fixed offset, which the preamble does not
         # prevent, and says so only at debug level
