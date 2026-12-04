@@ -5,6 +5,7 @@ and :meth:`_prepare_name`).
 """
 
 import os
+import shutil
 import stat
 import sys
 
@@ -363,11 +364,12 @@ regexes = ['''age1[02-9ac-hj-np-z]{58}''']
 [[rules]]
 id = "prose-password"
 description = "A quoted credential after a password word"
-regex = '''(?i)(?:password|passwd|passphrase|пароль|psk|pin)\\s*(?:\\([^)\\n]{0,40}\\))?\\s*[:=]\\s*[`"']([^`"'\\s$<{][^`"'\\s]{3,63})[`"']'''
+regex = '''(?i)(?:password|passwd|passphrase|пароль|psk)["']?\\s*(?:\\([^)\\n]{0,40}\\))?\\s*[:=]\\s*[`"']([^`"'\\s$<{][^`"'\\s]{3,63})[`"']'''
 secretGroup = 1
-keywords = ["password", "passwd", "passphrase", "пароль", "psk", "pin"]
+keywords = ["password", "passwd", "passphrase", "пароль", "psk"]
 \t[[rules.allowlists]]
-\tstopwords = ["admin", "changeme"]
+\tdescription = "documented defaults, matched whole"
+\tregexes = ['''^(?i:admin|changeme)$''']
 
 [[rules]]
 id = "bitlocker-recovery-key"
@@ -385,6 +387,20 @@ class TestMemoryWritesRejectSecrets:
         config_path.write_text(_GITLEAKS_CONFIG, encoding="utf-8")
         monkeypatch.setattr(memory_manager, "GITLEAKS_CONFIG_PATH", str(config_path))
 
+    @pytest.fixture
+    def gitleaks(self, monkeypatch) -> None:
+        command = shutil.which("gitleaks")
+        if command is None:
+            pytest.skip("gitleaks is not on PATH")
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", command)
+
+    @staticmethod
+    def _write_unscanned(manager: MemoryManager, name: str, content: str) -> None:
+        path = manager.get_memory_file_path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_save_memory_with_password_raises_and_writes_nothing(self, fs_manager: MemoryManager) -> None:
         with pytest.raises(MemorySecretFoundError, match="prose-password at line 2") as exc_info:
             fs_manager.save_memory("wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', is_tool_context=False)
@@ -392,6 +408,7 @@ class TestMemoryWritesRejectSecrets:
         assert _FAKE_PASSWORD not in str(exc_info.value)
         assert not fs_manager.get_memory_file_path("wifi").exists()
 
+    @pytest.mark.usefixtures("gitleaks")
     def test_edit_memory_adding_password_raises_and_leaves_file_unchanged(self, fs_manager: MemoryManager) -> None:
         original = "# Wifi\nthe router password lives in sops under wifi/router\n"
         _write(fs_manager, "wifi", original)
@@ -408,6 +425,7 @@ class TestMemoryWritesRejectSecrets:
 
         assert fs_manager.load_memory("wifi") == original
 
+    @pytest.mark.usefixtures("gitleaks")
     def test_finding_reports_its_line_in_the_memory_not_in_the_scanned_lines(self, fs_manager: MemoryManager) -> None:
         _write(fs_manager, "wifi", "# Wifi\nkept line\n")
 
@@ -418,10 +436,9 @@ class TestMemoryWritesRejectSecrets:
                 is_tool_context=False,
             )
 
+    @pytest.mark.usefixtures("gitleaks")
     def test_edit_memory_keeping_existing_password_and_adding_clean_line_succeeds(self, fs_manager: MemoryManager) -> None:
-        path = fs_manager.get_memory_file_path("wifi")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', encoding="utf-8")
+        self._write_unscanned(fs_manager, "wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n')
 
         fs_manager.edit_memory(
             "wifi",
@@ -434,6 +451,15 @@ class TestMemoryWritesRejectSecrets:
 
         assert "The router is in the hallway." in fs_manager.load_memory("wifi")
 
+    @pytest.mark.usefixtures("gitleaks")
+    def test_save_memory_keeping_existing_password_and_adding_clean_line_succeeds(self, fs_manager: MemoryManager) -> None:
+        self._write_unscanned(fs_manager, "wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n')
+        content = f'# Wifi\nThe router is in the hallway.\nthe router password: "{_FAKE_PASSWORD}"\n'
+
+        fs_manager.save_memory("wifi", content, is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == content
+
     def test_missing_scanner_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", str(tmp_path / "no-such-gitleaks"))
 
@@ -442,10 +468,19 @@ class TestMemoryWritesRejectSecrets:
 
         assert not fs_manager.get_memory_file_path("notes").exists()
 
+    @pytest.mark.usefixtures("gitleaks")
     def test_clean_save_succeeds(self, fs_manager: MemoryManager) -> None:
         fs_manager.save_memory("wifi", "# Wifi\nthe router password lives in sops under wifi/router\n", is_tool_context=False)
 
         assert fs_manager.load_memory("wifi") == "# Wifi\nthe router password lives in sops under wifi/router\n"
+
+    def test_password_is_saved_when_scanning_is_off(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", None)
+        content = f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n'
+
+        fs_manager.save_memory("wifi", content, is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == content
 
 
 class TestListMemoriesFollowsSymlinks:

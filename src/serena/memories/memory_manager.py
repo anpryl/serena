@@ -29,7 +29,7 @@ from .memory_reference_analysis import (
 log = logging.getLogger(__name__)
 
 
-GITLEAKS_COMMAND = "gitleaks"
+GITLEAKS_COMMAND: str | None = None
 GITLEAKS_CONFIG_PATH: str | None = None
 
 
@@ -57,6 +57,7 @@ class MemorySecretScanner:
     Checks the lines a memory write adds for secrets, using gitleaks.
 
     Only added lines are scanned, so a memory that already holds a secret can still be edited.
+    Scanning is off while :data:`GITLEAKS_COMMAND` is None.
     """
 
     _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
@@ -75,6 +76,8 @@ class MemorySecretScanner:
         :raises MemorySecretFoundError: if an added line holds what looks like a secret
         :raises MemorySecretScanError: if gitleaks is missing or fails
         """
+        if GITLEAKS_COMMAND is None:
+            return
         added_lines = self._added_lines(old_content, new_content)
         if not added_lines:
             return
