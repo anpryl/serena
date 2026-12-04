@@ -449,6 +449,11 @@ class TestMemoryWritesRejectSecrets:
             fs_manager.save_memory("wifi", f'\x00# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', is_tool_context=False)
 
     @pytest.mark.usefixtures("gitleaks")
+    def test_password_holding_a_nul_byte_is_found(self, fs_manager: MemoryManager) -> None:
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.save_memory("wifi", '# Wifi\nthe router password: "fake-not\x00-a-secret"\n', is_tool_context=False)
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_unicode_line_separator_does_not_shift_the_reported_line(self, fs_manager: MemoryManager) -> None:
         with pytest.raises(MemorySecretFoundError, match="prose-password at line 3"):
             fs_manager.save_memory(

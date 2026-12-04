@@ -77,7 +77,7 @@ class MemorySecretScanner:
 
     @classmethod
     def _scanner_input(cls, added_lines: list[_AddedLine]) -> str:
-        lines = [cls._PREAMBLE] + [line.text.replace("\x00", " ") for line in added_lines]
+        lines = [cls._PREAMBLE] + [line.text for line in added_lines]
         return "\n".join(lines) + "\n"
 
     def check(self, old_content: str | None, new_content: str) -> None:
