@@ -436,15 +436,19 @@ class MemoryManager:
         :param name: the memory name
         :param content: the memory's full new content
         :param is_tool_context: whether the write comes from a tool, for read-only enforcement
-        :param scan_for_secrets: whether to check the write with :class:`MemorySecretScanner`.
-            Pass False only for a rewrite that changes nothing but ``mem:`` references.
+        :param scan_for_secrets: whether to check the write with :class:`MemorySecretScanner`, together with the name
+            of a memory that does not exist yet. Pass False only for a rewrite that changes nothing but ``mem:``
+            references, under a name that was already checked.
         :return: a confirmation message
+        :raises MemorySecretFoundError: if the content, or a new memory's name, adds what looks like a secret
+        :raises MemorySecretScanError: if the secret scanner fails
         """
         name = self._sanitize_name(name)
         self._check_not_ignored(name)
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
         if scan_for_secrets and MemorySecretScanner.is_enabled():
+            scanner = MemorySecretScanner()
             old_content = None
             if memory_file_path.exists():
                 try:
@@ -454,7 +458,9 @@ class MemoryManager:
                 except UnicodeDecodeError:
                     # an undecodable memory gives no baseline, so every finding in the new content counts as added
                     pass
-            MemorySecretScanner().check(old_content, content)
+            else:
+                scanner.check(None, name)
+            scanner.check(old_content, content)
         write_file_atomic(str(memory_file_path), content, encoding=self._encoding)
         return f"Memory {name} written."
 

@@ -466,6 +466,20 @@ class TestMemoryWritesRejectSecrets:
         assert not fs_manager.get_memory_file_path("wifi").exists()
 
     @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.parametrize("scope", ["", "global/"], ids=["project", "global"])
+    def test_save_memory_named_like_a_secret_raises_and_writes_nothing(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, scope: str
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+
+        with pytest.raises(MemorySecretFoundError, match="bitlocker-recovery-key at line 1"):
+            fs_manager.save_memory(scope + "-".join(["123456"] * 8), "clean notes\n", is_tool_context=False)
+
+        assert fs_manager.list_memories().get_full_list() == []
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_edit_memory_adding_password_raises_and_leaves_file_unchanged(self, fs_manager: MemoryManager) -> None:
         original = "# Wifi\nthe router password lives in sops under wifi/router\n"
         _write(fs_manager, "wifi", original)
@@ -1002,7 +1016,8 @@ class TestMemoryWritesRejectSecrets:
         with contextlib.suppress(MemorySecretFoundError, MemorySecretScanError):
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
-        assert fake.report_dir_modes == [0o700]
+        assert fake.report_dir_modes
+        assert set(fake.report_dir_modes) == {0o700}
         assert list(shared_tmp.iterdir()) == []
 
     @pytest.mark.usefixtures("gitleaks")
