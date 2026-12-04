@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
+
+from sensai.util.string import dict_string
 
 from serena.tools import Tool, ToolMarkerCanEdit
 
@@ -21,11 +23,28 @@ class MemoryApiMixin:
         return MemoryApi(tool.agent)
 
 
-class WriteMemoryTool(Tool, ToolMarkerCanEdit, MemoryApiMixin):
+class _RedactedParamsMixin:
+    """
+    Mixin for tools whose call is logged with the length of some parameters in place of their values, so that a value
+    the memory secret scan refuses never reaches the log. It must precede :class:`Tool` among the bases.
+    """
+
+    _redacted_params: ClassVar[frozenset[str]] = frozenset()
+    """the names of the parameters whose values are not logged"""
+
+    def _format_tool_params(self, params: dict) -> str:
+        return dict_string(
+            {name: f"<{len(str(value))} chars>" if name in self._redacted_params else value for name, value in params.items()}
+        )
+
+
+class WriteMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiMixin):
     """
     Write some information (utf-8-encoded) about this project that can be useful for future tasks to a memory in md format.
     The memory name should be meaningful.
     """
+
+    _redacted_params = frozenset({"memory_name", "content"})
 
     def apply(self, memory_name: str, content: str, max_chars: int = -1) -> str:
         """
@@ -78,10 +97,12 @@ class DeleteMemoryTool(Tool, ToolMarkerCanEdit, MemoryApiMixin):
         return self._api().delete_memory(memory_name)
 
 
-class RenameMemoryTool(Tool, ToolMarkerCanEdit, MemoryApiMixin):
+class RenameMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiMixin):
     """
     Renames or moves a memory, updating references that are marked with the `mem:` prefix.
     """
+
+    _redacted_params = frozenset({"new_name"})
 
     def apply(self, old_name: str, new_name: str) -> str:
         """
@@ -93,10 +114,12 @@ class RenameMemoryTool(Tool, ToolMarkerCanEdit, MemoryApiMixin):
         return self._api().rename_memory(old_name, new_name)
 
 
-class EditMemoryTool(Tool, ToolMarkerCanEdit, MemoryApiMixin):
+class EditMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiMixin):
     """
     Replaces content matching a regular expression in a memory.
     """
+
+    _redacted_params = frozenset({"needle", "repl"})
 
     def apply(
         self,
