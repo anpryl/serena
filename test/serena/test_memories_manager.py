@@ -689,20 +689,21 @@ class TestMemoryWritesRejectSecrets:
         ["-".join(["123456"] * 8), f'notes\nthe router password: "{_FAKE_PASSWORD}"'],
         ids=["bitlocker-key", "quoted-password"],
     )
+    @pytest.mark.parametrize("other_content", ["see `mem:auth/login`\n", "no references\n"], ids=["referrer", "no-referrer"])
     def test_rename_to_a_name_holding_a_secret_raises_and_changes_nothing(
-        self, fs_manager: MemoryManager, tmp_path, monkeypatch, new_name: str
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, new_name: str, other_content: str
     ) -> None:
         global_dir = tmp_path / "global"
         global_dir.mkdir()
         monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
         _write(fs_manager, "auth/login", "# login notes\n")
-        _write(fs_manager, "wifi", "see `mem:auth/login`\n")
+        _write(fs_manager, "wifi", other_content)
 
         with pytest.raises(MemorySecretFoundError):
             fs_manager.rename_memory_and_propagate_references("auth/login", new_name, is_tool_context=False)
 
         assert fs_manager.load_memory("auth/login") == "# login notes\n"
-        assert fs_manager.load_memory("wifi") == "see `mem:auth/login`\n"
+        assert fs_manager.load_memory("wifi") == other_content
         assert fs_manager.list_memories().get_full_list() == ["auth/login", "wifi"]
 
     @pytest.mark.usefixtures("gitleaks")
