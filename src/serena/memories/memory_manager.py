@@ -336,7 +336,11 @@ class MemoryManager:
         self._check_not_ignored(name)
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
-        old_content = memory_file_path.read_text(encoding=self._encoding) if memory_file_path.exists() else None
+        try:
+            old_content = memory_file_path.read_text(encoding=self._encoding) if memory_file_path.exists() else None
+        except UnicodeDecodeError:
+            # an undecodable memory gives no baseline, so all of the new content is scanned
+            old_content = None
         MemorySecretScanner().check(old_content, content)
         write_file_atomic(str(memory_file_path), content, encoding=self._encoding)
         return f"Memory {name} written."

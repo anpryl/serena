@@ -479,6 +479,16 @@ class TestMemoryWritesRejectSecrets:
 
         assert fs_manager.load_memory("wifi") == content
 
+    @pytest.mark.usefixtures("gitleaks")
+    def test_clean_save_over_a_memory_that_is_not_utf8_succeeds(self, fs_manager: MemoryManager) -> None:
+        path = fs_manager.get_memory_file_path("wifi")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"# Wifi\n\xff\n")
+
+        fs_manager.save_memory("wifi", "# Wifi\nthe router is in the hallway\n", is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == "# Wifi\nthe router is in the hallway\n"
+
     def test_missing_scanner_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", str(tmp_path / "no-such-gitleaks"))
 
