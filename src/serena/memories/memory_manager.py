@@ -50,9 +50,10 @@ class MemorySecretScanError(Exception):
 @dataclass(frozen=True)
 class _FindingKey:
     rule_id: str
-    secret: str = field(repr=False)
-    """the secret gitleaks extracted, unredacted, which must never reach an error, a log line or an exception.
-    Not the whole match, which also holds the text around the secret, so that editing that text is no added secret."""
+    match: str = field(repr=False)
+    """the text the rule matched, unredacted, which must never reach an error, a log line or an exception.
+    Its CRLF line breaks are LF, so that the same match compares equal however the memory spells its newlines.
+    Not the secret gitleaks extracts, which for some rules is a fragment of the match that a rotated token keeps."""
 
 
 @dataclass(frozen=True)
@@ -67,8 +68,8 @@ class MemorySecretScanner:
     Checks the secrets a memory write adds, using gitleaks.
 
     The new content is scanned whole, so that a secret is seen together with the lines around it, and so is the old
-    content: a finding counts as added when its rule and secret occur more often in the new content than in the old.
-    Thus, a memory that already holds a secret can still be edited, its line included, as long as the secret stays.
+    content: a finding counts as added when its rule and match occur more often in the new content than in the old.
+    Thus, a memory that already holds a secret can still be edited, as long as the text the rule matched stays.
     Scanning is off while :data:`GITLEAKS_COMMAND` is None.
     """
 
@@ -202,11 +203,11 @@ class MemorySecretScanner:
         for entry in entries:
             if not isinstance(entry, dict):
                 return None
-            rule_id, secret, start_line = entry.get("RuleID"), entry.get("Secret"), entry.get("StartLine")
-            if not isinstance(rule_id, str) or not isinstance(secret, str) or type(start_line) is not int:
+            rule_id, match, start_line = entry.get("RuleID"), entry.get("Match"), entry.get("StartLine")
+            if not isinstance(rule_id, str) or not isinstance(match, str) or type(start_line) is not int:
                 return None
             # StartLine is 1-based and counts the preamble
-            findings.append(_Finding(_FindingKey(rule_id, secret), start_line - 1))
+            findings.append(_Finding(_FindingKey(rule_id, match.replace("\r\n", "\n")), start_line - 1))
         return findings
 
     @staticmethod

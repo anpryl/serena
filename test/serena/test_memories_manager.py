@@ -384,6 +384,11 @@ regex = '''\\b\\d{6}(?:-\\d{6}){7}\\b'''
 
 _FAKE_PASSWORD = "fake-not-a-secret-0000"
 _FAKE_API_KEY = "Zk3pQ9vL2mX8rT5wY7nB4cJ6hD1sF0gA"
+_FAKE_TEAMS_WEBHOOK = (
+    "https://acme.webhook.office.com/webhookb2/1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f@9f8e7d6c-9f8e-9f8e-9f8e-9f8e7d6c5b4a"
+    "/IncomingWebhook/{token}/5a6b7c8d-5a6b-5a6b-5a6b-5a6b7c8d9e0f"
+)
+_FAKE_PRIVATE_KEY_LINES = ["-----BEGIN PRIVATE KEY-----", *["fakeNotAKey0" * 5 + "AAAA"] * 3, "-----END PRIVATE KEY-----"]
 
 _FINDING_REPORT = (
     f'[{{"RuleID": "prose-password", "Match": "password: \\"{_FAKE_PASSWORD}\\"", "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]'
@@ -603,14 +608,35 @@ class TestMemoryWritesRejectSecrets:
         ],
         ids=["trailing-comment", "renamed-api-key", "renamed-password-word"],
     )
-    def test_editing_the_line_of_an_existing_secret_but_not_the_secret_succeeds(
-        self, fs_manager: MemoryManager, old_line: str, new_line: str
-    ) -> None:
+    def test_editing_the_text_around_an_existing_secret_raises(self, fs_manager: MemoryManager, old_line: str, new_line: str) -> None:
         self._write_unscanned(fs_manager, "notes", f"# Notes\n{old_line}\n")
 
-        fs_manager.save_memory("notes", f"# Notes\n{new_line}\n", is_tool_context=False)
+        with pytest.raises(MemorySecretFoundError, match="at line 2"):
+            fs_manager.save_memory("notes", f"# Notes\n{new_line}\n", is_tool_context=False)
 
-        assert fs_manager.load_memory("notes") == f"# Notes\n{new_line}\n"
+        assert fs_manager.load_memory("notes") == f"# Notes\n{old_line}\n"
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_rotating_a_webhook_token_of_the_same_team_raises(self, fs_manager: MemoryManager) -> None:
+        original = f"# Teams\nthe alerts hook is {_FAKE_TEAMS_WEBHOOK.format(token='0' * 32)}\n"
+        self._write_unscanned(fs_manager, "teams", original)
+
+        with pytest.raises(MemorySecretFoundError, match="microsoft-teams-webhook at line 2"):
+            fs_manager.save_memory(
+                "teams", f"# Teams\nthe alerts hook is {_FAKE_TEAMS_WEBHOOK.format(token='1' * 32)}\n", is_tool_context=False
+            )
+
+        assert fs_manager.load_memory("teams") == original
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_clean_save_of_the_read_content_over_a_crlf_memory_holding_a_private_key_succeeds(self, fs_manager: MemoryManager) -> None:
+        path = fs_manager.get_memory_file_path("deploy")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(("# Deploy\r\n" + "\r\n".join(_FAKE_PRIVATE_KEY_LINES) + "\r\n").encode())
+
+        fs_manager.save_memory("deploy", fs_manager.load_memory("deploy") + "The key is for the CI runner.\n", is_tool_context=False)
+
+        assert "The key is for the CI runner." in fs_manager.load_memory("deploy")
 
     @pytest.mark.usefixtures("gitleaks")
     def test_rotating_an_existing_password_raises(self, fs_manager: MemoryManager) -> None:
@@ -826,22 +852,24 @@ class TestMemoryWritesRejectSecrets:
             f'{{"Secret": "{_FAKE_PASSWORD}"}}',
             f'["password: \\"{_FAKE_PASSWORD}\\""]',
             f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}é'.encode()[:-1],
-            f'[{{"RuleID": "prose-password", "Secret": ["{_FAKE_PASSWORD}"], "StartLine": 2}}]',
-            f'[{{"RuleID": 5, "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]',
-            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}", "StartLine": "2"}}]',
-            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}", "StartLine": true}}]',
-            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}"}}]',
+            f'[{{"RuleID": "prose-password", "Match": ["{_FAKE_PASSWORD}"], "StartLine": 2}}]',
+            f'[{{"RuleID": 5, "Match": "{_FAKE_PASSWORD}", "StartLine": 2}}]',
+            f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}", "StartLine": "2"}}]',
+            f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}", "StartLine": true}}]',
+            f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}"}}]',
+            f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]',
         ],
         ids=[
             "truncated",
             "not-a-list",
             "not-findings",
             "not-utf8",
-            "secret-not-a-string",
+            "match-not-a-string",
             "rule-not-a-string",
             "line-a-string",
             "line-a-bool",
             "line-missing",
+            "match-missing",
         ],
     )
     def test_malformed_report_raises_scan_error_without_its_contents(
