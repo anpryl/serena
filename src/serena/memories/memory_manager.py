@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import json
 import logging
 import os
 import re
 import shutil
+import subprocess
+import tempfile
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +27,97 @@ from .memory_reference_analysis import (
 )
 
 log = logging.getLogger(__name__)
+
+
+GITLEAKS_COMMAND = "gitleaks"
+GITLEAKS_CONFIG_PATH: str | None = None
+
+
+class MemorySecretFoundError(Exception):
+    """
+    Raised when a memory write adds lines that the secret scanner flags.
+    """
+
+
+class MemorySecretScanError(Exception):
+    """
+    Raised when the secret scanner cannot run or fails, so a memory write cannot be checked.
+    """
+
+
+@dataclass(frozen=True)
+class _AddedLine:
+    line_number: int
+    """the 1-based line number in the new content"""
+    text: str
+
+
+class MemorySecretScanner:
+    """
+    Checks the lines a memory write adds for secrets, using gitleaks.
+
+    Only added lines are scanned, so a memory that already holds a secret can still be edited.
+    """
+
+    _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+    @staticmethod
+    def _added_lines(old_content: str | None, new_content: str) -> list[_AddedLine]:
+        old_lines = set((old_content or "").splitlines())
+        return [
+            _AddedLine(line_number, text) for line_number, text in enumerate(new_content.splitlines(), start=1) if text not in old_lines
+        ]
+
+    def check(self, old_content: str | None, new_content: str) -> None:
+        """
+        :param old_content: the memory's current content; None or empty for a new memory
+        :param new_content: the content about to be written
+        :raises MemorySecretFoundError: if an added line holds what looks like a secret
+        :raises MemorySecretScanError: if gitleaks is missing or fails
+        """
+        added_lines = self._added_lines(old_content, new_content)
+        if not added_lines:
+            return
+
+        # run gitleaks on the added lines; it writes no report to /dev/stdout, hence the temporary file
+        fd, report_path = tempfile.mkstemp(prefix="serena-gitleaks-", suffix=".json")
+        os.close(fd)
+        command = [GITLEAKS_COMMAND, "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", report_path]
+        if GITLEAKS_CONFIG_PATH is not None:
+            command += ["-c", GITLEAKS_CONFIG_PATH]
+        try:
+            try:
+                result = subprocess.run(
+                    command,
+                    input="\n".join(line.text for line in added_lines) + "\n",
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+            except FileNotFoundError as e:
+                raise MemorySecretScanError(f"Memory not written: the secret scanner '{GITLEAKS_COMMAND}' was not found.") from e
+            with open(report_path, encoding="utf-8") as f:
+                report = f.read()
+        finally:
+            os.remove(report_path)
+
+        if result.returncode == 0:
+            return
+        # gitleaks also exits with 1 on a fatal error, so only a report listing findings counts as findings
+        findings = json.loads(report) if result.returncode == 1 and report.strip() else []
+        if not findings:
+            stderr = self._ANSI_ESCAPE.sub("", result.stderr).strip()
+            raise MemorySecretScanError(
+                f"Memory not written: the secret scanner failed (gitleaks exit code {result.returncode}): {stderr}. "
+                "Memory writes are blocked until the scanner works."
+            )
+        locations = ", ".join(f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 1].line_number}" for finding in findings)
+        raise MemorySecretFoundError(
+            f"Memory not written: it adds what looks like a secret ({locations}). "
+            "Never store a secret's value in a memory; name where the secret lives instead (a sops key path, a Bitwarden item). "
+            "If this is a false positive, rewrite the line so that no quoted value follows `password:`."
+        )
 
 
 class MemoryManager:
@@ -218,6 +313,8 @@ class MemoryManager:
         self._check_not_ignored(name)
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
+        old_content = memory_file_path.read_text(encoding=self._encoding) if memory_file_path.exists() else None
+        MemorySecretScanner().check(old_content, content)
         write_file_atomic(str(memory_file_path), content, encoding=self._encoding)
         return f"Memory {name} written."
 
@@ -412,6 +509,7 @@ class MemoryManager:
             original_content = f.read()
         replacer = ContentReplacer(mode=mode, allow_multiple_occurrences=allow_multiple_occurrences, regex_multiline=regex_multiline)
         updated_content = replacer.replace(original_content, needle, repl)
+        MemorySecretScanner().check(original_content, updated_content)
         write_file_atomic(str(memory_file_path), updated_content, encoding=self._encoding)
         return f"Memory {name} edited successfully."
 

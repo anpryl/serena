@@ -10,6 +10,8 @@ import sys
 
 import pytest
 
+from serena.memories import memory_manager
+from serena.memories.memory_manager import MemorySecretFoundError, MemorySecretScanError
 from serena.memories.memory_reference_analysis import (
     HIGH_CONFIDENCE_NAME_LENGTH,
     MAX_STALE_REFERENCE_CANDIDATES,
@@ -347,6 +349,93 @@ class TestSaveAndEditMemoryAreAtomic:
         )
 
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o644
+
+
+_GITLEAKS_CONFIG = """
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "age public keys are public"
+regexTarget = "match"
+regexes = ['''age1[02-9ac-hj-np-z]{58}''']
+
+[[rules]]
+id = "prose-password"
+description = "A quoted credential after a password word"
+regex = '''(?i)(?:password|passwd|passphrase|пароль|psk|pin)\\s*(?:\\([^)\\n]{0,40}\\))?\\s*[:=]\\s*[`"']([^`"'\\s$<{][^`"'\\s]{3,63})[`"']'''
+secretGroup = 1
+keywords = ["password", "passwd", "passphrase", "пароль", "psk", "pin"]
+\t[[rules.allowlists]]
+\tstopwords = ["admin", "changeme"]
+
+[[rules]]
+id = "bitlocker-recovery-key"
+description = "A BitLocker recovery password"
+regex = '''\\b\\d{6}(?:-\\d{6}){7}\\b'''
+"""
+
+_FAKE_PASSWORD = "fake-not-a-secret-0000"
+
+
+class TestMemoryWritesRejectSecrets:
+    @pytest.fixture(autouse=True)
+    def _gitleaks_config(self, tmp_path, monkeypatch) -> None:
+        config_path = tmp_path / "gitleaks.toml"
+        config_path.write_text(_GITLEAKS_CONFIG, encoding="utf-8")
+        monkeypatch.setattr(memory_manager, "GITLEAKS_CONFIG_PATH", str(config_path))
+
+    def test_save_memory_with_password_raises_and_writes_nothing(self, fs_manager: MemoryManager) -> None:
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2") as exc_info:
+            fs_manager.save_memory("wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', is_tool_context=False)
+
+        assert _FAKE_PASSWORD not in str(exc_info.value)
+        assert not fs_manager.get_memory_file_path("wifi").exists()
+
+    def test_edit_memory_adding_password_raises_and_leaves_file_unchanged(self, fs_manager: MemoryManager) -> None:
+        original = "# Wifi\nthe router password lives in sops under wifi/router\n"
+        _write(fs_manager, "wifi", original)
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.edit_memory(
+                "wifi",
+                needle="lives in sops under wifi/router",
+                repl=f': "{_FAKE_PASSWORD}"',
+                mode="literal",
+                allow_multiple_occurrences=False,
+                is_tool_context=False,
+            )
+
+        assert fs_manager.load_memory("wifi") == original
+
+    def test_edit_memory_keeping_existing_password_and_adding_clean_line_succeeds(self, fs_manager: MemoryManager) -> None:
+        path = fs_manager.get_memory_file_path("wifi")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', encoding="utf-8")
+
+        fs_manager.edit_memory(
+            "wifi",
+            needle="# Wifi\n",
+            repl="# Wifi\nThe router is in the hallway.\n",
+            mode="literal",
+            allow_multiple_occurrences=False,
+            is_tool_context=False,
+        )
+
+        assert "The router is in the hallway." in fs_manager.load_memory("wifi")
+
+    def test_missing_scanner_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", str(tmp_path / "no-such-gitleaks"))
+
+        with pytest.raises(MemorySecretScanError):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_clean_save_succeeds(self, fs_manager: MemoryManager) -> None:
+        fs_manager.save_memory("wifi", "# Wifi\nthe router password lives in sops under wifi/router\n", is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == "# Wifi\nthe router password lives in sops under wifi/router\n"
 
 
 class TestListMemoriesFollowsSymlinks:
