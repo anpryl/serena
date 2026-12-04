@@ -861,6 +861,24 @@ class TestMemoryWritesRejectSecrets:
         assert fs_manager.load_memory("twin") == "# login notes, see `mem:auth/signin`\n"
         assert fs_manager.list_memories().get_full_list() == ["auth/signin", "twin"]
 
+    def test_rename_rewrites_the_renamed_memory_listed_through_a_directory_symlink_under_its_new_name(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", "# login notes, see `mem:auth/login`\n")
+        auth_dir = fs_manager.get_memory_file_path("auth/login").parent
+        try:
+            (auth_dir.parent / "alias").symlink_to(auth_dir, target_is_directory=True)
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"cannot create directory symlinks on this platform/permissions: {e}")
+
+        fs_manager.rename_memory_and_propagate_references("auth/login", "auth/signin", is_tool_context=False)
+
+        assert fs_manager.load_memory("auth/signin") == "# login notes, see `mem:auth/signin`\n"
+        assert fs_manager.list_memories().get_full_list() == ["alias/signin", "auth/signin"]
+
     @pytest.mark.parametrize("old_name", ["auth/./login", "Auth/Login"], ids=["dot-segment", "case-variant"])
     def test_rename_by_another_spelling_of_the_name_rewrites_the_renamed_memory_itself(
         self, fs_manager: MemoryManager, tmp_path, monkeypatch, old_name: str
