@@ -237,8 +237,8 @@ class MemorySecretScanner:
         for entry in entries:
             if not isinstance(entry, dict):
                 return None
-            rule_id, match, start_line = entry.get("RuleID"), entry.get("Match"), entry.get("StartLine")
-            if not isinstance(rule_id, str) or not isinstance(match, str) or type(start_line) is not int:
+            rule_id, match, secret, start_line = entry.get("RuleID"), entry.get("Match"), entry.get("Secret"), entry.get("StartLine")
+            if not isinstance(rule_id, str) or not isinstance(match, str) or not isinstance(secret, str) or type(start_line) is not int:
                 return None
             # StartLine is 1-based and counts the preamble
             findings.append(_Finding(_FindingKey(rule_id, match), start_line - 1))

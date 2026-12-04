@@ -1012,6 +1012,8 @@ class TestMemoryWritesRejectSecrets:
             f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}", "StartLine": true}}]',
             f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}"}}]',
             f'[{{"RuleID": "prose-password", "Secret": "{_FAKE_PASSWORD}", "StartLine": 2}}]',
+            f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}", "StartLine": 2}}]',
+            f'[{{"RuleID": "prose-password", "Match": "{_FAKE_PASSWORD}", "Secret": 5, "StartLine": 2}}]',
         ],
         ids=[
             "truncated",
@@ -1024,6 +1026,8 @@ class TestMemoryWritesRejectSecrets:
             "line-a-bool",
             "line-missing",
             "match-missing",
+            "secret-missing",
+            "secret-not-a-string",
         ],
     )
     def test_malformed_report_raises_scan_error_without_its_contents(
