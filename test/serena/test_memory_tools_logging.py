@@ -4,7 +4,7 @@ Tests that the memory tools keep what an agent writes into a memory out of Seren
 
 import logging
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Literal
 
@@ -13,7 +13,7 @@ import pytest
 from serena.agent import SerenaAgent
 from serena.memories import memory_manager
 from serena.project import MemoryManager
-from serena.tools import EditMemoryTool, ReadMemoryTool, RenameMemoryTool, WriteMemoryTool
+from serena.tools import DeleteMemoryTool, EditMemoryTool, ReadMemoryTool, RenameMemoryTool, WriteMemoryTool
 from serena.util.logging import MemoryLogHandler
 from test.conftest import create_default_serena_config
 from test.serena.test_memories_manager import _FAKE_PASSWORD, _GITLEAKS_CONFIG
@@ -181,3 +181,24 @@ def test_invalid_edit_needle_is_reported_without_its_text(agent: SerenaAgent, ca
     for value in (_GROUP_NAME, _BITLOCKER_KEY):
         assert value not in result
         assert value not in log_text
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "call"),
+    [
+        ("read_memory", lambda agent, name: agent.get_tool(ReadMemoryTool).apply_ex(memory_name=name)),
+        ("delete_memory", lambda agent, name: agent.get_tool(DeleteMemoryTool).apply_ex(memory_name=name)),
+        ("rename_memory", lambda agent, name: agent.get_tool(RenameMemoryTool).apply_ex(old_name=name, new_name="elsewhere")),
+    ],
+    ids=["read", "delete", "rename"],
+)
+def test_missing_memory_is_reported_without_its_name(
+    agent: SerenaAgent, captured_log: _CapturedLog, tool_name: str, call: Callable[[SerenaAgent, str], str]
+) -> None:
+    result = call(agent, _BITLOCKER_KEY)
+
+    assert "not found" in result
+    assert _BITLOCKER_KEY not in result
+    log_text = captured_log.text()
+    assert f"{tool_name}: " in log_text
+    assert _BITLOCKER_KEY not in log_text

@@ -432,7 +432,7 @@ class MemoryManager:
         self._check_not_ignored(name)
         memory_file_path = self.get_memory_file_path(name)
         if not memory_file_path.exists():
-            raise FileNotFoundError(f"Memory named '{name}' not found")
+            raise FileNotFoundError("Memory not found.")
         with open(memory_file_path, encoding=self._encoding) as f:
             return f.read()
 
@@ -566,7 +566,7 @@ class MemoryManager:
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
         if not memory_file_path.exists():
-            return f"Memory {name} not found."
+            return "Memory not found."
         memory_file_path.unlink()
         return f"Memory {name} deleted."
 
@@ -586,7 +586,7 @@ class MemoryManager:
         new_path = self.get_memory_file_path(new_name)
 
         if not old_path.exists():
-            raise FileNotFoundError(f"Memory {old_name} not found.")
+            raise FileNotFoundError("Memory not found.")
         if new_path.exists():
             raise FileExistsError("A memory with the new name already exists.")
 

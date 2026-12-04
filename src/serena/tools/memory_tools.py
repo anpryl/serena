@@ -63,10 +63,12 @@ class WriteMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiMi
         return self._api().write_memory(memory_name, content, max_chars)
 
 
-class ReadMemoryTool(Tool, MemoryApiMixin):
+class ReadMemoryTool(_RedactedParamsMixin, Tool, MemoryApiMixin):
     """
     Reads the content of a memory file.
     """
+
+    _redacted_params = frozenset({"memory_name"})
 
     class _ResultRedactor(logging.Filter):
         """
@@ -117,10 +119,12 @@ class ListMemoriesTool(Tool, MemoryApiMixin):
         return self._api().list_memories(topic).represent()
 
 
-class DeleteMemoryTool(Tool, ToolMarkerCanEdit, MemoryApiMixin):
+class DeleteMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiMixin):
     """
     Delete a memory file.
     """
+
+    _redacted_params = frozenset({"memory_name"})
 
     def apply(self, memory_name: str) -> str:
         """
@@ -134,7 +138,7 @@ class RenameMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiM
     Renames or moves a memory, updating references that are marked with the `mem:` prefix.
     """
 
-    _redacted_params = frozenset({"new_name"})
+    _redacted_params = frozenset({"old_name", "new_name"})
 
     def apply(self, old_name: str, new_name: str) -> str:
         """
