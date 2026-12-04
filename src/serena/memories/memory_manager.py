@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 GITLEAKS_COMMAND: str | None = None
 GITLEAKS_CONFIG_PATH: str | None = None
+GITLEAKS_TIMEOUT_SECONDS: float = 30
 
 
 class MemorySecretFoundError(Exception):
@@ -60,7 +61,6 @@ class MemorySecretScanner:
     Scanning is off while :data:`GITLEAKS_COMMAND` is None.
     """
 
-    _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
     _PREAMBLE = "serena memory secret scan"
     """a harmless first line, so that gitleaks never takes the added lines for a binary file by their first bytes"""
 
@@ -85,7 +85,7 @@ class MemorySecretScanner:
         :param old_content: the memory's current content; None or empty for a new memory
         :param new_content: the content about to be written
         :raises MemorySecretFoundError: if an added line holds what looks like a secret
-        :raises MemorySecretScanError: if gitleaks is missing or fails
+        :raises MemorySecretScanError: if gitleaks is missing, fails or times out
         """
         if GITLEAKS_COMMAND is None:
             return
@@ -101,31 +101,35 @@ class MemorySecretScanner:
             command += ["-c", GITLEAKS_CONFIG_PATH]
         try:
             try:
+                # the scanner's output is discarded: gitleaks can echo a whole inline config, credentials included
                 result = subprocess.run(
                     command,
                     input=self._scanner_input(added_lines),
-                    capture_output=True,
-                    text=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                     encoding="utf-8",
+                    timeout=GITLEAKS_TIMEOUT_SECONDS,
                     check=False,
                 )
             except FileNotFoundError as e:
-                raise MemorySecretScanError(f"Memory not written: the secret scanner '{GITLEAKS_COMMAND}' was not found.") from e
-            with open(report_path, encoding="utf-8") as f:
-                report = f.read()
+                raise self._scan_error(f"the secret scanner '{GITLEAKS_COMMAND}' was not found") from e
+            except subprocess.TimeoutExpired as e:
+                raise self._scan_error(f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds") from e
+            try:
+                report = Path(report_path).read_text(encoding="utf-8")
+            except FileNotFoundError:
+                report = None
         finally:
-            os.remove(report_path)
+            Path(report_path).unlink(missing_ok=True)
 
+        if report is None:
+            raise self._scan_error(f"the secret scanner wrote no report (gitleaks exit code {result.returncode})")
         if result.returncode == 0:
             return
         # gitleaks also exits with 1 on a fatal error, so only a report listing findings counts as findings
         findings = json.loads(report) if result.returncode == 1 and report.strip() else []
         if not findings:
-            stderr = self._ANSI_ESCAPE.sub("", result.stderr).strip()
-            raise MemorySecretScanError(
-                f"Memory not written: the secret scanner failed (gitleaks exit code {result.returncode}): {stderr}. "
-                "Memory writes are blocked until the scanner works."
-            )
+            raise self._scan_error(f"the secret scanner failed (gitleaks exit code {result.returncode}); run gitleaks by hand to see why")
         # StartLine is 1-based and counts the preamble
         locations = ", ".join(f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 2].line_number}" for finding in findings)
         raise MemorySecretFoundError(
@@ -133,6 +137,10 @@ class MemorySecretScanner:
             "Never store a secret's value in a memory; name where the secret lives instead (a sops key path, a Bitwarden item). "
             "If this is a false positive, rewrite the line so that no quoted value follows `password:`."
         )
+
+    @staticmethod
+    def _scan_error(reason: str) -> MemorySecretScanError:
+        return MemorySecretScanError(f"Memory not written: {reason}. Memory writes are blocked until the scanner works.")
 
 
 class MemoryManager:

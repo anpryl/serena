@@ -487,6 +487,52 @@ class TestMemoryWritesRejectSecrets:
 
         assert not fs_manager.get_memory_file_path("notes").exists()
 
+    @staticmethod
+    def _use_fake_scanner(tmp_path, monkeypatch, script: str) -> None:
+        path = tmp_path / "fake-gitleaks"
+        path.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+        path.chmod(0o755)
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", str(path))
+
+    def test_failing_scanner_raises_scan_error_without_its_output(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        self._use_fake_scanner(tmp_path, monkeypatch, f"echo 'password = \"{_FAKE_PASSWORD}\"' >&2\nexit 2\n")
+
+        with pytest.raises(MemorySecretScanError, match="exit code 2") as exc_info:
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert _FAKE_PASSWORD not in str(exc_info.value)
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_scanner_that_leaves_no_report_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        self._use_fake_scanner(
+            tmp_path,
+            monkeypatch,
+            'while [ "$#" -gt 0 ]; do\n  if [ "$1" = --report-path ]; then rm -f "$2"; fi\n  shift\ndone\nexit 0\n',
+        )
+
+        with pytest.raises(MemorySecretScanError):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_scanner_timeout_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        self._use_fake_scanner(tmp_path, monkeypatch, "exec sleep 30\n")
+        monkeypatch.setattr(memory_manager, "GITLEAKS_TIMEOUT_SECONDS", 0.5)
+
+        with pytest.raises(MemorySecretScanError, match="timed out"):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_missing_config_file_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(memory_manager, "GITLEAKS_CONFIG_PATH", str(tmp_path / "no-such-config.toml"))
+
+        with pytest.raises(MemorySecretScanError):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
     @pytest.mark.usefixtures("gitleaks")
     def test_clean_save_succeeds(self, fs_manager: MemoryManager) -> None:
         fs_manager.save_memory("wifi", "# Wifi\nthe router password lives in sops under wifi/router\n", is_tool_context=False)
