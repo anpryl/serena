@@ -489,6 +489,33 @@ class TestMemoryWritesRejectSecrets:
 
         assert fs_manager.load_memory("wifi") == "# Wifi\nthe router is in the hallway\n"
 
+    @pytest.mark.usefixtures("gitleaks")
+    def test_rename_completes_when_a_referrer_holds_an_existing_password(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", "# login notes\n")
+        self._write_unscanned(fs_manager, "wifi", f'the router password: "{_FAKE_PASSWORD}", see `mem:auth/login`\n')
+
+        _, n_updated = fs_manager.rename_memory_and_propagate_references("auth/login", "auth/signin", is_tool_context=False)
+
+        assert n_updated == 1
+        assert fs_manager.load_memory("auth/signin") == "# login notes\n"
+        assert fs_manager.load_memory("wifi") == f'the router password: "{_FAKE_PASSWORD}", see `mem:auth/signin`\n'
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_auto_prefix_completes_when_a_memory_holds_an_existing_password(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", "# login notes\n")
+        self._write_unscanned(fs_manager, "wifi", f'the router password: "{_FAKE_PASSWORD}", see auth/login\n')
+
+        report = fs_manager.auto_prefix_bare_references()
+
+        assert report.total_replacements == 1
+        assert fs_manager.load_memory("wifi") == f'the router password: "{_FAKE_PASSWORD}", see mem:auth/login\n'
+
     def test_missing_scanner_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", str(tmp_path / "no-such-gitleaks"))
 

@@ -331,17 +331,26 @@ class MemoryManager:
         with open(memory_file_path, encoding=self._encoding) as f:
             return f.read()
 
-    def save_memory(self, name: str, content: str, is_tool_context: bool) -> str:
+    def save_memory(self, name: str, content: str, is_tool_context: bool, *, scan_for_secrets: bool = True) -> str:
+        """
+        :param name: the memory name
+        :param content: the memory's full new content
+        :param is_tool_context: whether the write comes from a tool, for read-only enforcement
+        :param scan_for_secrets: whether to check the added lines with :class:`MemorySecretScanner`.
+            Pass False only for a rewrite that changes nothing but ``mem:`` references.
+        :return: a confirmation message
+        """
         name = self._sanitize_name(name)
         self._check_not_ignored(name)
         self._check_write_access(name, is_tool_context)
         memory_file_path = self.get_memory_file_path(name)
-        try:
-            old_content = memory_file_path.read_text(encoding=self._encoding) if memory_file_path.exists() else None
-        except UnicodeDecodeError:
-            # an undecodable memory gives no baseline, so all of the new content is scanned
-            old_content = None
-        MemorySecretScanner().check(old_content, content)
+        if scan_for_secrets:
+            try:
+                old_content = memory_file_path.read_text(encoding=self._encoding) if memory_file_path.exists() else None
+            except UnicodeDecodeError:
+                # an undecodable memory gives no baseline, so all of the new content is scanned
+                old_content = None
+            MemorySecretScanner().check(old_content, content)
         write_file_atomic(str(memory_file_path), content, encoding=self._encoding)
         return f"Memory {name} written."
 
@@ -501,7 +510,8 @@ class MemoryManager:
             content = self.load_memory(memory_name)
             updated_content, n_replacements = self.rename_references_to_memory(content, old_name, new_name)
             if n_replacements > 0:
-                self.save_memory(memory_name, updated_content, is_tool_context=is_tool_context)
+                # scanning here would refuse a referrer's existing secret after the move, leaving the rename half done
+                self.save_memory(memory_name, updated_content, is_tool_context=is_tool_context, scan_for_secrets=False)
                 total_updates += n_replacements
         return renaming_message, total_updates
 

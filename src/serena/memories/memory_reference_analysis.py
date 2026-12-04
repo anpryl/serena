@@ -775,7 +775,8 @@ class MemoryReferenceAnalyzer:
             if total_n > 0:
                 if not dry_run:
                     # use is_tool_context=False so we don't trip read-only protection when --include-read-only is set
-                    self._manager.save_memory(source_memory, content, is_tool_context=False)
+                    # only mem: prefixes are added, so the secret scan is skipped
+                    self._manager.save_memory(source_memory, content, is_tool_context=False, scan_for_secrets=False)
                 report.autofixed.extend(per_target_records)
 
         return report
