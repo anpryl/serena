@@ -19,6 +19,7 @@ from test.conftest import create_default_serena_config
 from test.serena.test_memories_manager import _FAKE_PASSWORD, _GITLEAKS_CONFIG
 
 _BITLOCKER_KEY = "-".join(["123456"] * 8)
+_OVERLONG_NAME = f"{_BITLOCKER_KEY}-{'n' * 250}"
 _NEEDLE = "lives in sops under wifi/router"
 _GROUP_NAME = "routerAdminPassHunter2"
 
@@ -202,3 +203,47 @@ def test_missing_memory_is_reported_without_its_name(
     log_text = captured_log.text()
     assert f"{tool_name}: " in log_text
     assert _BITLOCKER_KEY not in log_text
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda agent: _write(agent, _OVERLONG_NAME, "clean notes\n"),
+        lambda agent: agent.get_tool(ReadMemoryTool).apply_ex(memory_name=_OVERLONG_NAME),
+        lambda agent: agent.get_tool(DeleteMemoryTool).apply_ex(memory_name=_OVERLONG_NAME),
+        lambda agent: _edit(agent, _OVERLONG_NAME, _NEEDLE, "elsewhere"),
+        lambda agent: agent.get_tool(RenameMemoryTool).apply_ex(old_name=_OVERLONG_NAME, new_name="elsewhere"),
+        lambda agent: agent.get_tool(RenameMemoryTool).apply_ex(old_name="wifi", new_name=_OVERLONG_NAME),
+    ],
+    ids=["write", "read", "delete", "edit", "rename from", "rename to"],
+)
+def test_name_too_long_for_the_file_system_is_reported_without_the_name(
+    agent: SerenaAgent, captured_log: _CapturedLog, call: Callable[[SerenaAgent], str]
+) -> None:
+    _write(agent, "wifi", "# Wifi\n")
+
+    result = call(agent)
+
+    assert "too long" in result
+    assert _BITLOCKER_KEY not in result
+    assert _BITLOCKER_KEY not in captured_log.text()
+
+
+def test_file_system_error_carries_neither_the_name_nor_a_chained_error(tmp_path: Path) -> None:
+    manager = MemoryManager(serena_data_folder=tmp_path)
+
+    with pytest.raises(OSError) as raised:
+        manager.save_memory(_OVERLONG_NAME, "clean notes\n", is_tool_context=True)
+
+    assert _BITLOCKER_KEY not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
+@pytest.mark.usefixtures("gitleaks")
+def test_secret_name_too_long_for_the_file_system_is_refused_by_the_scan(agent: SerenaAgent, captured_log: _CapturedLog) -> None:
+    result = _write(agent, _OVERLONG_NAME, "clean notes\n")
+
+    assert "Memory not written" in result
+    assert _BITLOCKER_KEY not in result
+    assert _BITLOCKER_KEY not in captured_log.text()

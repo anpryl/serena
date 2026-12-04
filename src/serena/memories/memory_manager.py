@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import functools
 import json
 import logging
 import os
@@ -8,10 +9,10 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, ParamSpec, TypeVar
 
 from serena.config.serena_config import (
     SerenaPaths,
@@ -249,6 +250,32 @@ class MemorySecretScanner:
         return MemorySecretScanError(f"Memory not written: {reason}. Memory writes are blocked until the scanner works.")
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _without_paths_in_os_errors(operation: Callable[_P, _R]) -> Callable[_P, _R]:
+    """
+    Makes a memory operation re-raise an OSError of the file system with nothing but its error number and description.
+    The original names the memory's path, and with it the memory name, which may be a secret the scan has yet to refuse
+    (a name too long for the file system fails before the scan). An OSError the operation raises with a message of its
+    own has no description and is re-raised unchanged.
+    """
+
+    @functools.wraps(operation)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        try:
+            return operation(*args, **kwargs)
+        except OSError as e:
+            if e.strerror is None:
+                raise
+            error = type(e)(e.errno, e.strerror)
+        # raised outside the except block, so that the original error is not logged as this error's context
+        raise error
+
+    return wrapper
+
+
 class MemoryManager:
     GLOBAL_TOPIC = "global"
     _global_memory_dir = SerenaPaths().global_memories_path
@@ -427,6 +454,7 @@ class MemoryManager:
         if is_tool_context and self._is_read_only_memory(name):
             raise PermissionError("Attempted to write to a read_only memory.")
 
+    @_without_paths_in_os_errors
     def load_memory(self, name: str) -> str:
         name = self._sanitize_name(name)
         self._check_not_ignored(name)
@@ -436,6 +464,7 @@ class MemoryManager:
         with open(memory_file_path, encoding=self._encoding) as f:
             return f.read()
 
+    @_without_paths_in_os_errors
     def save_memory(self, name: str, content: str, is_tool_context: bool, *, scan_for_secrets: bool = True) -> str:
         """
         :param name: the memory name
@@ -455,7 +484,12 @@ class MemoryManager:
         if scan_for_secrets and MemorySecretScanner.is_enabled():
             scanner = MemorySecretScanner()
             old_content = None
-            if memory_file_path.exists():
+            try:
+                is_new_memory = not memory_file_path.exists()
+            except OSError:
+                # a name the file system cannot hold makes no memory, and its scan must come before the write fails on it
+                is_new_memory = True
+            if not is_new_memory:
                 try:
                     # no newline translation, so that the old content compares equal to new content that spells its newlines alike
                     with open(memory_file_path, encoding=self._encoding, newline="") as f:
@@ -560,6 +594,7 @@ class MemoryManager:
 
         return memories
 
+    @_without_paths_in_os_errors
     def delete_memory(self, name: str, is_tool_context: bool) -> str:
         name = self._sanitize_name(name)
         self._check_not_ignored(name)
@@ -570,6 +605,7 @@ class MemoryManager:
         memory_file_path.unlink()
         return f"Memory {name} deleted."
 
+    @_without_paths_in_os_errors
     def move_memory(self, old_name: str, new_name: str, is_tool_context: bool) -> str:
         """
         Rename or move a memory file.
@@ -595,6 +631,7 @@ class MemoryManager:
 
         return f"Memory renamed from {old_name} to {new_name}."
 
+    @_without_paths_in_os_errors
     def rename_memory_and_propagate_references(self, old_name: str, new_name: str, is_tool_context: bool) -> tuple[str, int]:
         """
         Renames a memory and updates every ``mem:OLD_NAME`` reference in the memories which
@@ -650,6 +687,7 @@ class MemoryManager:
             self.save_memory(memory_name, updated_content, is_tool_context=is_tool_context, scan_for_secrets=False)
         return renaming_message, total_updates
 
+    @_without_paths_in_os_errors
     def edit_memory(
         self,
         name: str,
