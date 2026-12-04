@@ -7,7 +7,9 @@ and :meth:`_prepare_name`).
 import os
 import shutil
 import stat
+import subprocess
 import sys
+from dataclasses import dataclass
 
 import pytest
 
@@ -380,6 +382,30 @@ regex = '''\\b\\d{6}(?:-\\d{6}){7}\\b'''
 _FAKE_PASSWORD = "fake-not-a-secret-0000"
 
 
+@dataclass
+class _FakeGitleaks:
+    """
+    A stand-in for ``subprocess.run`` that plays a gitleaks run without starting a process, so that it works on every platform.
+    """
+
+    returncode: int = 0
+    report: str | None = "[]"
+    """the report to write; None removes the report file"""
+    stderr: bytes = b""
+    times_out: bool = False
+
+    def __call__(self, command: list[str], **kwargs) -> subprocess.CompletedProcess:
+        if self.times_out:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        report_path = command[command.index("--report-path") + 1]
+        if self.report is None:
+            os.remove(report_path)
+        else:
+            with open(report_path, "w", encoding="utf-8") as f:
+                f.write(self.report)
+        return subprocess.CompletedProcess(command, self.returncode, stdout=None, stderr=self.stderr)
+
+
 class TestMemoryWritesRejectSecrets:
     @pytest.fixture(autouse=True)
     def _gitleaks_config(self, tmp_path, monkeypatch) -> None:
@@ -530,14 +556,12 @@ class TestMemoryWritesRejectSecrets:
         assert not fs_manager.get_memory_file_path("notes").exists()
 
     @staticmethod
-    def _use_fake_scanner(tmp_path, monkeypatch, script: str) -> None:
-        path = tmp_path / "fake-gitleaks"
-        path.write_text("#!/bin/sh\n" + script, encoding="utf-8")
-        path.chmod(0o755)
-        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", str(path))
+    def _use_fake_scanner(monkeypatch, fake: _FakeGitleaks) -> None:
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", "gitleaks")
+        monkeypatch.setattr(memory_manager.subprocess, "run", fake)
 
-    def test_failing_scanner_raises_scan_error_without_its_output(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
-        self._use_fake_scanner(tmp_path, monkeypatch, f"echo 'password = \"{_FAKE_PASSWORD}\"' >&2\nexit 2\n")
+    def test_failing_scanner_raises_scan_error_without_its_output(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=2, stderr=f'password = "{_FAKE_PASSWORD}"\n'.encode()))
 
         with pytest.raises(MemorySecretScanError, match="exit code 2") as exc_info:
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
@@ -545,21 +569,16 @@ class TestMemoryWritesRejectSecrets:
         assert _FAKE_PASSWORD not in str(exc_info.value)
         assert not fs_manager.get_memory_file_path("notes").exists()
 
-    def test_scanner_that_leaves_no_report_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
-        self._use_fake_scanner(
-            tmp_path,
-            monkeypatch,
-            'while [ "$#" -gt 0 ]; do\n  if [ "$1" = --report-path ]; then rm -f "$2"; fi\n  shift\ndone\nexit 0\n',
-        )
+    def test_scanner_that_leaves_no_report_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(report=None))
 
         with pytest.raises(MemorySecretScanError):
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
         assert not fs_manager.get_memory_file_path("notes").exists()
 
-    def test_scanner_timeout_raises_scan_error(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
-        self._use_fake_scanner(tmp_path, monkeypatch, "exec sleep 30\n")
-        monkeypatch.setattr(memory_manager, "GITLEAKS_TIMEOUT_SECONDS", 0.5)
+    def test_scanner_timeout_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(times_out=True))
 
         with pytest.raises(MemorySecretScanError, match="timed out"):
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
