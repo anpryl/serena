@@ -408,6 +408,16 @@ class TestMemoryWritesRejectSecrets:
 
         assert fs_manager.load_memory("wifi") == original
 
+    def test_finding_reports_its_line_in_the_memory_not_in_the_scanned_lines(self, fs_manager: MemoryManager) -> None:
+        _write(fs_manager, "wifi", "# Wifi\nkept line\n")
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 4"):
+            fs_manager.save_memory(
+                "wifi",
+                f'# Wifi\nadded clean line\nkept line\nthe router password: "{_FAKE_PASSWORD}"\nanother added line\n',
+                is_tool_context=False,
+            )
+
     def test_edit_memory_keeping_existing_password_and_adding_clean_line_succeeds(self, fs_manager: MemoryManager) -> None:
         path = fs_manager.get_memory_file_path("wifi")
         path.parent.mkdir(parents=True, exist_ok=True)
