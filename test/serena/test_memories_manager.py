@@ -401,10 +401,15 @@ class _FakeGitleaks:
     """the report to write, also before a timeout; None removes the report file"""
     stderr: bytes = b""
     times_out: bool = False
+    fails_when_input_contains: bytes | None = None
+    """makes a run whose input holds these bytes exit with 2"""
     report_dir_modes: list[int] = field(default_factory=list)
     """the permission bits of the directory holding the report, one entry per run"""
 
     def __call__(self, command: list[str], **kwargs) -> subprocess.CompletedProcess:
+        returncode = self.returncode
+        if self.fails_when_input_contains is not None and self.fails_when_input_contains in kwargs["input"]:
+            returncode = 2
         report_path = command[command.index("--report-path") + 1]
         self.report_dir_modes.append(stat.S_IMODE(os.stat(os.path.dirname(report_path)).st_mode))
         if self.report is None:
@@ -413,7 +418,7 @@ class _FakeGitleaks:
             Path(report_path).write_bytes(self.report if isinstance(self.report, bytes) else self.report.encode())
         if self.times_out:
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        return subprocess.CompletedProcess(command, self.returncode, stdout=None, stderr=self.stderr)
+        return subprocess.CompletedProcess(command, returncode, stdout=None, stderr=self.stderr)
 
 
 class TestMemoryWritesRejectSecrets:
@@ -699,6 +704,53 @@ class TestMemoryWritesRejectSecrets:
         assert fs_manager.load_memory("auth/login") == "# login notes\n"
         assert fs_manager.load_memory("wifi") == "see `mem:auth/login`\n"
         assert fs_manager.list_memories().get_full_list() == ["auth/login", "wifi"]
+
+    @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.skipif(sys.platform == "win32", reason="a memory name holding a colon is no valid file name")
+    def test_rename_that_turns_a_referrer_into_a_password_raises_and_changes_nothing(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "oldname", "# notes\n")
+        _write(fs_manager, "wifi", f'see mem:oldname "{_FAKE_PASSWORD}"\n')
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 1"):
+            fs_manager.rename_memory_and_propagate_references("oldname", "password:", is_tool_context=False)
+
+        assert fs_manager.load_memory("oldname") == "# notes\n"
+        assert fs_manager.load_memory("wifi") == f'see mem:oldname "{_FAKE_PASSWORD}"\n'
+        assert fs_manager.list_memories().get_full_list() == ["oldname", "wifi"]
+
+    def test_rename_whose_referrer_scan_fails_raises_and_changes_nothing(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        monkeypatch.setattr(memory_manager, "GITLEAKS_COMMAND", None)
+        _write(fs_manager, "auth/login", "# login notes\n")
+        _write(fs_manager, "wifi", "see `mem:auth/login`\n")
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(fails_when_input_contains=b"mem:auth/signin"))
+
+        with pytest.raises(MemorySecretScanError, match="exit code 2"):
+            fs_manager.rename_memory_and_propagate_references("auth/login", "auth/signin", is_tool_context=False)
+
+        assert fs_manager.load_memory("auth/login") == "# login notes\n"
+        assert fs_manager.load_memory("wifi") == "see `mem:auth/login`\n"
+        assert fs_manager.list_memories().get_full_list() == ["auth/login", "wifi"]
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_rename_rewrites_a_reference_in_the_renamed_memory_itself(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", "# login notes, see `mem:auth/login`\n")
+
+        _, n_updated = fs_manager.rename_memory_and_propagate_references("auth/login", "auth/signin", is_tool_context=False)
+
+        assert n_updated == 1
+        assert fs_manager.load_memory("auth/signin") == "# login notes, see `mem:auth/signin`\n"
+        assert fs_manager.list_memories().get_full_list() == ["auth/signin"]
 
     def test_rename_with_a_failing_scanner_raises_and_changes_nothing(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
         global_dir = tmp_path / "global"

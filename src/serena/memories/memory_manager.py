@@ -564,32 +564,42 @@ class MemoryManager:
         :meth:`save_memory`. References in a memory which does not accept writes (a read-only
         memory in a tool context) are not affected and remain reported as stale by
         :meth:`validate_referential_integrity`.
+        The new name and every rewrite are checked with :class:`MemorySecretScanner` before
+        anything is moved or written, so a refused rename changes nothing.
 
         :param old_name: the current memory name (the source of the rename)
         :param new_name: the target memory name
         :param is_tool_context: forwarded to :meth:`save_memory` for read-only enforcement
         :return: a tuple of (rename message returned by :meth:`move_memory`, total number of
             ``mem:`` reference occurrences rewritten in those memories).
+        :raises MemorySecretFoundError: if the new name or a rewrite adds what looks like a secret
+        :raises MemorySecretScanError: if the secret scanner fails
         """
-        # check the new name as content, since it is written into every referrer, whose rewrites below are not scanned
-        MemorySecretScanner().check(None, new_name)
-        renaming_message = self.move_memory(old_name, new_name, is_tool_context=is_tool_context)
+        scanner = MemorySecretScanner()
+        scanner.check(None, new_name)
 
-        # propagate the reference, enumerating after the move such that the renamed memory
-        # itself is covered; the read-only memories are excluded in a tool context because
-        # writing to one would raise after the move was already applied, leaving the memory
-        # graph half-updated
+        # compute and check every rewrite before the move; the read-only memories are excluded
+        # in a tool context because writing to one would raise after the move was already
+        # applied, leaving the memory graph half-updated
         memories_list = self.list_memories()
-        target_names = sorted(memories_list.memories) if is_tool_context else memories_list.get_full_list()
-
+        source_names = sorted(memories_list.memories) if is_tool_context else memories_list.get_full_list()
+        rewrites: dict[str, str] = {}
         total_updates = 0
-        for memory_name in target_names:
+        for memory_name in source_names:
             content = self.load_memory(memory_name)
             updated_content, n_replacements = self.rename_references_to_memory(content, old_name, new_name)
             if n_replacements > 0:
-                # scanning here would refuse a referrer's existing secret after the move, leaving the rename half done
-                self.save_memory(memory_name, updated_content, is_tool_context=is_tool_context, scan_for_secrets=False)
+                scanner.check(content, updated_content)
+                rewrites[memory_name] = updated_content
                 total_updates += n_replacements
+
+        renaming_message = self.move_memory(old_name, new_name, is_tool_context=is_tool_context)
+
+        # write the checked rewrites, the renamed memory's own under its new name
+        sanitized_old_name = self._sanitize_name(old_name)
+        for memory_name, updated_content in rewrites.items():
+            target_name = new_name if memory_name == sanitized_old_name else memory_name
+            self.save_memory(target_name, updated_content, is_tool_context=is_tool_context, scan_for_secrets=False)
         return renaming_message, total_updates
 
     def edit_memory(
