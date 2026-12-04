@@ -72,8 +72,9 @@ class MemorySecretScanner:
     Scanning is off while :data:`GITLEAKS_COMMAND` is None.
     """
 
-    _PREAMBLE = "serena memory secret scan"
-    """a harmless first line, so that gitleaks never takes the content for a binary file by its first bytes"""
+    _PREAMBLE = "serena memory scan"
+    """a harmless first line, so that gitleaks never takes the content for a binary file by its first bytes.
+    It holds no gitleaks rule keyword, since a rule can match across the line break into the content's first line."""
 
     @staticmethod
     def is_enabled() -> bool:

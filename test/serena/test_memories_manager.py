@@ -532,6 +532,17 @@ class TestMemoryWritesRejectSecrets:
             )
 
     @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.parametrize("separator", [":", "=", ","])
+    def test_first_line_is_not_joined_into_a_finding_at_line_0(self, fs_manager: MemoryManager, separator: str) -> None:
+        # with a rule keyword before it, such a line is a generic-api-key finding, as the second line shows
+        with pytest.raises(MemorySecretFoundError, match="generic-api-key at line 2"):
+            fs_manager.save_memory("notes", f"# Notes\napi {separator} {_FAKE_API_KEY}\n", is_tool_context=False)
+
+        fs_manager.save_memory("notes", f"{separator} {_FAKE_API_KEY}\nmore notes\n", is_tool_context=False)
+
+        assert fs_manager.load_memory("notes") == f"{separator} {_FAKE_API_KEY}\nmore notes\n"
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_edit_memory_keeping_existing_password_and_adding_clean_line_succeeds(self, fs_manager: MemoryManager) -> None:
         self._write_unscanned(fs_manager, "wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n')
 
