@@ -144,6 +144,16 @@ def test_refused_rename_names_its_problem_without_the_new_name(agent: SerenaAgen
     assert _BITLOCKER_KEY not in captured_log.text()
 
 
+def test_edit_of_a_missing_memory_logs_no_name(agent: SerenaAgent, captured_log: _CapturedLog) -> None:
+    result = _edit(agent, _BITLOCKER_KEY, _NEEDLE, "elsewhere")
+
+    assert "not found" in result
+    assert _BITLOCKER_KEY not in result
+    log_text = captured_log.text()
+    assert "edit_memory: " in log_text
+    assert _BITLOCKER_KEY not in log_text
+
+
 @pytest.mark.parametrize(
     "needle",
     [f"(?P<{_GROUP_NAME}>a)(?P<{_GROUP_NAME}>b)", f"(?P<{_BITLOCKER_KEY}>a)"],

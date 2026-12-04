@@ -119,7 +119,7 @@ class EditMemoryTool(_RedactedParamsMixin, Tool, ToolMarkerCanEdit, MemoryApiMix
     Replaces content matching a regular expression in a memory.
     """
 
-    _redacted_params = frozenset({"needle", "repl"})
+    _redacted_params = frozenset({"memory_name", "needle", "repl"})
 
     def apply(
         self,
