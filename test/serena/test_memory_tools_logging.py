@@ -2,6 +2,7 @@
 Tests that the memory tools keep what an agent writes into a memory out of Serena's log.
 """
 
+import asyncio
 import logging
 import shutil
 from collections.abc import Callable, Iterator
@@ -11,9 +12,10 @@ from typing import Literal
 import pytest
 
 from serena.agent import SerenaAgent
+from serena.mcp import SerenaMCPFactory
 from serena.memories import memory_manager
 from serena.project import MemoryManager
-from serena.tools import DeleteMemoryTool, EditMemoryTool, ReadMemoryTool, RenameMemoryTool, WriteMemoryTool
+from serena.tools import DeleteMemoryTool, EditMemoryTool, ReadMemoryTool, RenameMemoryTool, Tool, WriteMemoryTool
 from serena.util.logging import MemoryLogHandler
 from test.conftest import create_default_serena_config
 from test.serena.test_memories_manager import _FAKE_PASSWORD, _GITLEAKS_CONFIG
@@ -122,7 +124,46 @@ def test_read_returns_the_whole_memory_and_logs_none_of_it(agent: SerenaAgent, c
     assert result == content
     log_text = captured_log.text()
     assert "read_memory: " in log_text
+    assert f"Result: <{len(content)} chars>" in log_text
     assert _FAKE_PASSWORD not in log_text
+
+
+def test_read_through_mcp_returns_the_whole_memory(agent: SerenaAgent) -> None:
+    content = f'# Router\nthe admin password: "{_FAKE_PASSWORD}"\n'
+    _write(agent, "router", content)
+    mcp_tool = SerenaMCPFactory.make_mcp_tool(agent.get_tool(ReadMemoryTool))
+
+    result = asyncio.run(mcp_tool.run({"memory_name": "router"}, context=None, convert_result=True))
+
+    assert [block.text for block in result.content] == [content]
+    assert result.structured_content == {"result": content}
+
+
+_UNRELATED_CONTENT = "# Router\nthe admin password lives in sops under router-admin\n"
+
+
+def test_direct_read_leaves_later_records_alone(agent: SerenaAgent, captured_log: _CapturedLog) -> None:
+    _write(agent, "router", _UNRELATED_CONTENT)
+
+    agent.get_tool(ReadMemoryTool).apply(memory_name="router")
+    logging.getLogger(Tool.__module__).info(f"unrelated: {_UNRELATED_CONTENT}")
+
+    assert f"unrelated: {_UNRELATED_CONTENT}" in captured_log.text()
+
+
+def test_failed_read_leaves_other_records_alone(agent: SerenaAgent, captured_log: _CapturedLog, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(agent, "router", _UNRELATED_CONTENT)
+
+    def log_and_fail(*_args: object) -> None:
+        logging.getLogger(Tool.__module__).info(f"unrelated: {_UNRELATED_CONTENT}")
+        raise RuntimeError("usage statistics are unavailable")
+
+    monkeypatch.setattr(agent, "record_tool_usage", log_and_fail)
+
+    result = agent.get_tool(ReadMemoryTool).apply_ex(memory_name="router")
+
+    assert "usage statistics are unavailable" in result
+    assert f"unrelated: {_UNRELATED_CONTENT}" in captured_log.text()
 
 
 @pytest.mark.parametrize(

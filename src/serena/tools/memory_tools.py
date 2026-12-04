@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import logging
-import threading
 from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 from sensai.util.string import dict_string
@@ -70,41 +68,20 @@ class ReadMemoryTool(_RedactedParamsMixin, Tool, MemoryApiMixin):
 
     _redacted_params = frozenset({"memory_name"})
 
-    class _ResultRedactor(logging.Filter):
+    class _Content(str):
         """
-        Filter on the logger of :class:`Tool` which replaces the content of a memory, in the first record that holds
-        it and is logged by the thread that read it, with the content's length. It keeps the logged result of a read
-        from copying the memory into the log.
+        A memory's content that formats as its length. :class:`Tool` logs a result through an f-string, so the logged
+        result of a read is the length, while the agent, which is sent the string itself, gets the whole memory.
         """
 
-        def __init__(self) -> None:
-            super().__init__()
-            self._read_content = threading.local()
-
-        def redact_once(self, content: str) -> None:
-            """
-            :param content: the content the calling thread has just read and is about to log as a tool result
-            """
-            logging.getLogger(Tool.__module__).addFilter(self)
-            self._read_content.value = content
-
-        def filter(self, record: logging.LogRecord) -> bool:
-            content = getattr(self._read_content, "value", "")
-            if content and content in (message := record.getMessage()):
-                record.msg = message.replace(content, f"<{len(content)} chars>")
-                record.args = None
-                self._read_content.value = ""
-            return True
-
-    _result_redactor: ClassVar[_ResultRedactor] = _ResultRedactor()
+        def __format__(self, format_spec: str) -> str:
+            return f"<{len(self)} chars>"
 
     def apply(self, memory_name: str) -> str:
         """
         Use to read a memory that is likely to be relevant to the current task, inferring relevance e.g. from the name.
         """
-        content = self._api().read_memory(memory_name)
-        self._result_redactor.redact_once(content)
-        return content
+        return self._Content(self._api().read_memory(memory_name))
 
 
 class ListMemoriesTool(Tool, MemoryApiMixin):
