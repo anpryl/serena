@@ -632,9 +632,15 @@ class MemoryManager:
             updated_content, n_replacements = self.rename_references_to_memory(content, old_name, new_name)
             if n_replacements > 0:
                 scanner.check(content, updated_content)
-                # the renamed memory's own rewrite goes to its new name; it is found by its file, since old_name
-                # may spell the listed name differently (a `./` segment, another case on a case-insensitive file system)
-                is_renamed_memory = old_path.exists() and self.get_memory_file_path(memory_name).samefile(old_path)
+                # the renamed memory's own rewrite goes to its new name; it is found by its file and its resolved path,
+                # since old_name may spell the listed name differently (a `./` segment, another case on a case-insensitive
+                # file system, a directory symlink), while a hard link under another name is a memory of its own
+                memory_path = self.get_memory_file_path(memory_name)
+                is_renamed_memory = (
+                    old_path.exists()
+                    and memory_path.samefile(old_path)
+                    and str(memory_path.resolve()).casefold() == str(old_path.resolve()).casefold()
+                )
                 rewrites[new_name if is_renamed_memory else memory_name] = updated_content
                 total_updates += n_replacements
 
