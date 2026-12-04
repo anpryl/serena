@@ -52,7 +52,6 @@ class _FindingKey:
     rule_id: str
     match: str = field(repr=False)
     """the text the rule matched, unredacted, which must never reach an error, a log line or an exception.
-    Its CRLF line breaks are LF, so that the same match compares equal however the memory spells its newlines.
     Not the secret gitleaks extracts, which for some rules is a fragment of the match that a rotated token keeps."""
 
 
@@ -126,7 +125,9 @@ class MemorySecretScanner:
         scan_dir = tempfile.mkdtemp(prefix="serena-gitleaks-")
         try:
             report_path = os.path.join(scan_dir, "report.json")
-            result = self._run_gitleaks(content, scan_dir, report_path)
+            # some rules' matches take the character after the secret, so a CRLF memory's matches would end in a carriage
+            # return that the same text read back with LF line breaks does not have
+            result = self._run_gitleaks(content.replace("\r\n", "\n"), scan_dir, report_path)
             report = self._read_report(report_path)
         finally:
             is_removed = self._remove_scan_dir(scan_dir)
@@ -235,7 +236,7 @@ class MemorySecretScanner:
             if not isinstance(rule_id, str) or not isinstance(match, str) or type(start_line) is not int:
                 return None
             # StartLine is 1-based and counts the preamble
-            findings.append(_Finding(_FindingKey(rule_id, match.replace("\r\n", "\n")), start_line - 1))
+            findings.append(_Finding(_FindingKey(rule_id, match), start_line - 1))
         return findings
 
     @staticmethod

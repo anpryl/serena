@@ -380,6 +380,19 @@ keywords = ["password", "passwd", "passphrase", "пароль", "psk"]
 id = "bitlocker-recovery-key"
 description = "A BitLocker recovery password"
 regex = '''\\b\\d{6}(?:-\\d{6}){7}\\b'''
+
+[[rules]]
+id = "telegram-bot-token-bare"
+description = "A Telegram bot token without the word telegram next to it (URLs, prose)"
+regex = '''(?:^|[^0-9A-Za-z]|bot)(\\d{5,16}:AA[A-Za-z0-9_-]{33})(?:[^A-Za-z0-9_-]|$)'''
+secretGroup = 1
+keywords = [":aa"]
+
+[[rules]]
+id = "gotify-token"
+description = "A Gotify 3.x application or client token"
+regex = '''\\b(gtfy[ac]\\.[A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-]|$)'''
+keywords = ["gtfy"]
 """
 
 _FAKE_PASSWORD = "fake-not-a-secret-0000"
@@ -388,6 +401,9 @@ _FAKE_TEAMS_WEBHOOK = (
     "https://acme.webhook.office.com/webhookb2/1a2b3c4d-1a2b-1a2b-1a2b-1a2b3c4d5e6f@9f8e7d6c-9f8e-9f8e-9f8e-9f8e7d6c5b4a"
     "/IncomingWebhook/{token}/5a6b7c8d-5a6b-5a6b-5a6b-5a6b7c8d9e0f"
 )
+# built from pieces, so that the source holds no token for a commit hook to find
+_FAKE_GOTIFY_TOKEN = "gtfya." + "fakeNotAToken0" * 3 + "A"
+_FAKE_TELEGRAM_TOKEN = "123456789:AA" + "fakeNotAToken0" * 2 + "fakeN"
 _FAKE_PRIVATE_KEY_LINES = ["-----BEGIN PRIVATE KEY-----", *["fakeNotAKey0" * 5 + "AAAA"] * 3, "-----END PRIVATE KEY-----"]
 
 _FINDING_REPORT = (
@@ -662,6 +678,30 @@ class TestMemoryWritesRejectSecrets:
         fs_manager.save_memory("deploy", fs_manager.load_memory("deploy") + "The key is for the CI runner.\n", is_tool_context=False)
 
         assert "The key is for the CI runner." in fs_manager.load_memory("deploy")
+
+    @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.parametrize(
+        ("rule_id", "line"),
+        [
+            ("generic-api-key", f"api_key = {_FAKE_API_KEY}"),
+            ("gotify-token", f"the alerts app uses {_FAKE_GOTIFY_TOKEN}"),
+            ("telegram-bot-token-bare", f"the alerts bot uses {_FAKE_TELEGRAM_TOKEN}"),
+        ],
+        ids=["generic-api-key", "gotify-token", "telegram-bot-token-bare"],
+    )
+    def test_clean_save_of_the_read_content_over_a_crlf_memory_whose_match_ends_the_line_succeeds(
+        self, fs_manager: MemoryManager, rule_id: str, line: str
+    ) -> None:
+        # these rules' matches take the character after the secret, which in a CRLF memory is the carriage return
+        with pytest.raises(MemorySecretFoundError, match=f"{rule_id} at line 2"):
+            fs_manager.save_memory("probe", f"# Notes\n{line}\n", is_tool_context=False)
+        path = fs_manager.get_memory_file_path("notes")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"# Notes\r\n{line}\r\n".encode())
+
+        fs_manager.save_memory("notes", fs_manager.load_memory("notes") + "The token is for the alerts.\n", is_tool_context=False)
+
+        assert "The token is for the alerts." in fs_manager.load_memory("notes")
 
     @pytest.mark.usefixtures("gitleaks")
     def test_rotating_an_existing_password_raises(self, fs_manager: MemoryManager) -> None:
