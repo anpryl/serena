@@ -127,11 +127,20 @@ class MemorySecretScanner:
         if result.returncode == 0:
             return
         # gitleaks also exits with 1 on a fatal error, so only a report listing findings counts as findings
-        findings = json.loads(report) if result.returncode == 1 and report.strip() else []
-        if not findings:
+        if result.returncode != 1 or not report.strip():
             raise self._scan_error(f"the secret scanner failed (gitleaks exit code {result.returncode}); run gitleaks by hand to see why")
-        # StartLine is 1-based and counts the preamble
-        locations = ", ".join(f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 2].line_number}" for finding in findings)
+        try:
+            findings = json.loads(report)
+            if not isinstance(findings, list) or not findings:
+                raise ValueError
+            # StartLine is 1-based and counts the preamble
+            locations = ", ".join(
+                f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 2].line_number}" for finding in findings
+            )
+        except (ValueError, TypeError, KeyError, IndexError) as e:
+            raise self._scan_error(
+                f"the secret scanner wrote a report that is not a list of findings (gitleaks exit code {result.returncode})"
+            ) from e
         raise MemorySecretFoundError(
             f"Memory not written: it adds what looks like a secret ({locations}). "
             "Never store a secret's value in a memory; name where the secret lives instead (a sops key path, a Bitwarden item). "

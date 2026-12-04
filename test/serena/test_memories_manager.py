@@ -577,6 +577,24 @@ class TestMemoryWritesRejectSecrets:
 
         assert not fs_manager.get_memory_file_path("notes").exists()
 
+    @pytest.mark.parametrize(
+        "report",
+        [
+            f'[{{"RuleID": "prose-password", "Match": "password: \\"{_FAKE_PASSWORD}',
+            f'{{"Match": "password: \\"{_FAKE_PASSWORD}\\""}}',
+            f'["password: \\"{_FAKE_PASSWORD}\\""]',
+        ],
+        ids=["truncated", "not-a-list", "not-findings"],
+    )
+    def test_malformed_report_raises_scan_error_without_its_contents(self, fs_manager: MemoryManager, monkeypatch, report: str) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=1, report=report))
+
+        with pytest.raises(MemorySecretScanError) as exc_info:
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert _FAKE_PASSWORD not in str(exc_info.value)
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
     def test_scanner_timeout_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
         self._use_fake_scanner(monkeypatch, _FakeGitleaks(times_out=True))
 
