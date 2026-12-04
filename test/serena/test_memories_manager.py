@@ -953,6 +953,27 @@ class TestMemoryWritesRejectSecrets:
         assert exc_info.value.__context__ is None
         assert not fs_manager.get_memory_file_path("notes").exists()
 
+    @pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a directory that its owner cannot write")
+    def test_timeout_with_a_report_directory_that_cannot_be_removed_names_the_directory(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch
+    ) -> None:
+        shared_tmp = tmp_path / "shared-tmp"
+        shared_tmp.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(shared_tmp))
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(times_out=True, leaves_undeletable_file=True))
+
+        try:
+            with pytest.raises(MemorySecretScanError, match="timed out") as exc_info:
+                fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+        finally:
+            for locked_dir in shared_tmp.glob("*/locked"):
+                locked_dir.chmod(0o700)
+
+        [scan_dir] = shared_tmp.iterdir()
+        assert f"{scan_dir} was left behind" in str(exc_info.value)
+        assert exc_info.value.__context__ is None
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
     def test_scanner_that_skips_the_memory_as_binary_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
         self._use_fake_scanner(monkeypatch, _FakeGitleaks(stderr=b"DBG skipping binary file mime_type=application/x-tar\n"))
 

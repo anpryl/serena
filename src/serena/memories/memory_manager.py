@@ -131,6 +131,10 @@ class MemorySecretScanner:
             report = self._read_report(report_path)
         finally:
             is_removed = self._remove_scan_dir(scan_dir)
+        if isinstance(result, str):
+            if not is_removed:
+                result += f"; its directory {scan_dir} was left behind, delete it by hand"
+            raise self._scan_error(result)
         if not is_removed:
             raise self._scan_error(
                 f"the secret scanner's report could not be removed; delete {scan_dir} by hand (gitleaks exit code {result.returncode})"
@@ -154,7 +158,10 @@ class MemorySecretScanner:
             raise self._scan_error(f"the secret scanner failed (gitleaks exit code {result.returncode}); run gitleaks by hand to see why")
         return findings
 
-    def _run_gitleaks(self, content: str, scan_dir: str, report_path: str) -> subprocess.CompletedProcess[bytes]:
+    def _run_gitleaks(self, content: str, scan_dir: str, report_path: str) -> subprocess.CompletedProcess[bytes] | str:
+        """
+        :return: the finished run, or the reason gitleaks could not run to its end
+        """
         assert GITLEAKS_COMMAND is not None
         command = [
             GITLEAKS_COMMAND,
@@ -184,11 +191,9 @@ class MemorySecretScanner:
                 check=False,
             )
         except FileNotFoundError:
-            reason = f"the secret scanner '{GITLEAKS_COMMAND}' was not found"
+            return f"the secret scanner '{GITLEAKS_COMMAND}' was not found"
         except subprocess.TimeoutExpired:
-            reason = f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds"
-        # raised outside the except blocks, so that the exception caught there does not become its context
-        raise self._scan_error(reason)
+            return f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds"
 
     @staticmethod
     def _read_report(report_path: str) -> bytes | None:
