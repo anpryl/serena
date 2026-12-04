@@ -119,12 +119,19 @@ class MemorySecretScanner:
         # writes no report to /dev/stdout
         fd, report_path = tempfile.mkstemp(prefix="serena-gitleaks-", suffix=".json")
         os.close(fd)
+        # the escapes an agent could add are not honoured: `gitleaks:allow` comments in the memory, and a .gitleaksignore,
+        # which gitleaks stdin reads from its working directory even when --gitleaks-ignore-path points elsewhere, so
+        # gitleaks runs in an empty directory
+        empty_dir = tempfile.mkdtemp(prefix="serena-gitleaks-")
         command = [
             GITLEAKS_COMMAND,
             "stdin",
             "--no-banner",
             "--log-level",
             "debug",
+            "--ignore-gitleaks-allow",
+            "--gitleaks-ignore-path",
+            empty_dir,
             "--report-format",
             "json",
             "--report-path",
@@ -140,6 +147,7 @@ class MemorySecretScanner:
                     input=f"{self._PREAMBLE}\n{content}".encode(),
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
+                    cwd=empty_dir,
                     timeout=GITLEAKS_TIMEOUT_SECONDS,
                     check=False,
                 )
@@ -153,6 +161,7 @@ class MemorySecretScanner:
                 report = None
         finally:
             Path(report_path).unlink(missing_ok=True)
+            shutil.rmtree(empty_dir, ignore_errors=True)
 
         # gitleaks skips input that carries a binary file signature at a fixed offset, which the preamble does not
         # prevent, and says so only at debug level

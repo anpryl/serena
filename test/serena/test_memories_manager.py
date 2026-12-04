@@ -493,6 +493,28 @@ class TestMemoryWritesRejectSecrets:
             fs_manager.save_memory("wifi", '# Wifi\nthe router password: "fake-not\x00-a-secret"\n', is_tool_context=False)
 
     @pytest.mark.usefixtures("gitleaks")
+    def test_password_marked_gitleaks_allow_is_found(self, fs_manager: MemoryManager) -> None:
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.save_memory("wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}" # gitleaks:allow\n', is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("wifi").exists()
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_gitleaksignore_in_the_working_directory_does_not_hide_a_password(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch
+    ) -> None:
+        # a stdin finding's fingerprint is `:<rule>:<line in the scanner's input>`, so every line near the top is listed
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+        (work_dir / ".gitleaksignore").write_text("".join(f":prose-password:{line}\n" for line in range(1, 21)), encoding="utf-8")
+        monkeypatch.chdir(work_dir)
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.save_memory("wifi", f'# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("wifi").exists()
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_unicode_line_separator_does_not_shift_the_reported_line(self, fs_manager: MemoryManager) -> None:
         with pytest.raises(MemorySecretFoundError, match="prose-password at line 3"):
             fs_manager.save_memory(
