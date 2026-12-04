@@ -597,6 +597,43 @@ class TestMemoryWritesRejectSecrets:
         assert fs_manager.load_memory("wifi") == f'the router password: "{_FAKE_PASSWORD}", see `mem:auth/signin`\n'
 
     @pytest.mark.usefixtures("gitleaks")
+    @pytest.mark.parametrize(
+        "new_name",
+        ["-".join(["123456"] * 8), f'notes\nthe router password: "{_FAKE_PASSWORD}"'],
+        ids=["bitlocker-key", "quoted-password"],
+    )
+    def test_rename_to_a_name_holding_a_secret_raises_and_changes_nothing(
+        self, fs_manager: MemoryManager, tmp_path, monkeypatch, new_name: str
+    ) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", "# login notes\n")
+        _write(fs_manager, "wifi", "see `mem:auth/login`\n")
+
+        with pytest.raises(MemorySecretFoundError):
+            fs_manager.rename_memory_and_propagate_references("auth/login", new_name, is_tool_context=False)
+
+        assert fs_manager.load_memory("auth/login") == "# login notes\n"
+        assert fs_manager.load_memory("wifi") == "see `mem:auth/login`\n"
+        assert fs_manager.list_memories().get_full_list() == ["auth/login", "wifi"]
+
+    def test_rename_with_a_failing_scanner_raises_and_changes_nothing(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
+        global_dir = tmp_path / "global"
+        global_dir.mkdir()
+        monkeypatch.setattr(fs_manager, "_global_memory_dir", global_dir)
+        _write(fs_manager, "auth/login", "# login notes\n")
+        _write(fs_manager, "wifi", "see `mem:auth/login`\n")
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(returncode=2))
+
+        with pytest.raises(MemorySecretScanError):
+            fs_manager.rename_memory_and_propagate_references("auth/login", "auth/signin", is_tool_context=False)
+
+        assert fs_manager.load_memory("auth/login") == "# login notes\n"
+        assert fs_manager.load_memory("wifi") == "see `mem:auth/login`\n"
+        assert fs_manager.list_memories().get_full_list() == ["auth/login", "wifi"]
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_auto_prefix_completes_when_a_memory_holds_an_existing_password(self, fs_manager: MemoryManager, tmp_path, monkeypatch) -> None:
         global_dir = tmp_path / "global"
         global_dir.mkdir()

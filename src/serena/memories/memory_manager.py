@@ -543,6 +543,8 @@ class MemoryManager:
         :return: a tuple of (rename message returned by :meth:`move_memory`, total number of
             ``mem:`` reference occurrences rewritten in those memories).
         """
+        # check the new name as content, since it is written into every referrer, whose rewrites below are not scanned
+        MemorySecretScanner().check(None, new_name)
         renaming_message = self.move_memory(old_name, new_name, is_tool_context=is_tool_context)
 
         # propagate the reference, enumerating after the move such that the renamed memory
