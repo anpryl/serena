@@ -470,6 +470,19 @@ class TestMemoryWritesRejectSecrets:
         assert not fs_manager.get_memory_file_path("wifi").exists()
 
     @pytest.mark.usefixtures("gitleaks")
+    def test_password_after_a_tar_signature_at_any_offset_is_not_written(self, fs_manager: MemoryManager) -> None:
+        # gitleaks skips input with `ustar` at byte 257, and where the memory starts in the scanner's input is not
+        # fixed; the paddings are tried from the longest, and the first one that gitleaks skips ends the test
+        for padding in range(257, -1, -1):
+            with pytest.raises((MemorySecretFoundError, MemorySecretScanError)) as exc_info:
+                fs_manager.save_memory("wifi", "x" * padding + f'ustar\nthe router password: "{_FAKE_PASSWORD}"\n', is_tool_context=False)
+
+            assert not fs_manager.get_memory_file_path("wifi").exists()
+            if exc_info.type is MemorySecretScanError:
+                assert "binary" in str(exc_info.value)
+                break
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_password_after_a_nul_byte_is_found(self, fs_manager: MemoryManager) -> None:
         with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
             fs_manager.save_memory("wifi", f'\x00# Wifi\nthe router password: "{_FAKE_PASSWORD}"\n', is_tool_context=False)
@@ -610,6 +623,14 @@ class TestMemoryWritesRejectSecrets:
         self._use_fake_scanner(monkeypatch, _FakeGitleaks(report=None))
 
         with pytest.raises(MemorySecretScanError):
+            fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
+
+        assert not fs_manager.get_memory_file_path("notes").exists()
+
+    def test_scanner_that_skips_the_memory_as_binary_raises_scan_error(self, fs_manager: MemoryManager, monkeypatch) -> None:
+        self._use_fake_scanner(monkeypatch, _FakeGitleaks(stderr=b"DBG skipping binary file mime_type=application/x-tar\n"))
+
+        with pytest.raises(MemorySecretScanError, match="binary"):
             fs_manager.save_memory("notes", "clean notes\n", is_tool_context=False)
 
         assert not fs_manager.get_memory_file_path("notes").exists()

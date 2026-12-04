@@ -112,18 +112,27 @@ class MemorySecretScanner:
         # writes no report to /dev/stdout
         fd, report_path = tempfile.mkstemp(prefix="serena-gitleaks-", suffix=".json")
         os.close(fd)
-        command = [GITLEAKS_COMMAND, "stdin", "--no-banner", "--report-format", "json", "--report-path", report_path]
+        command = [
+            GITLEAKS_COMMAND,
+            "stdin",
+            "--no-banner",
+            "--log-level",
+            "debug",
+            "--report-format",
+            "json",
+            "--report-path",
+            report_path,
+        ]
         if GITLEAKS_CONFIG_PATH is not None:
             command += ["-c", GITLEAKS_CONFIG_PATH]
         try:
             try:
-                # the scanner's output is discarded: gitleaks can echo a whole inline config, credentials included
+                # the scanner's output never reaches an error: gitleaks can echo a whole inline config, credentials included
                 result = subprocess.run(
                     command,
-                    input=f"{self._PREAMBLE}\n{content}",
+                    input=f"{self._PREAMBLE}\n{content}".encode(),
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    encoding="utf-8",
+                    stderr=subprocess.PIPE,
                     timeout=GITLEAKS_TIMEOUT_SECONDS,
                     check=False,
                 )
@@ -138,6 +147,10 @@ class MemorySecretScanner:
         finally:
             Path(report_path).unlink(missing_ok=True)
 
+        # gitleaks skips input that carries a binary file signature at a fixed offset, which the preamble does not
+        # prevent, and says so only at debug level
+        if b"skipping binary file" in result.stderr:
+            raise self._scan_error("gitleaks treated the memory as a binary file and did not scan it")
         if report is None:
             raise self._scan_error(f"the secret scanner wrote no report (gitleaks exit code {result.returncode})")
         if result.returncode == 0:
