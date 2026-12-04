@@ -7,8 +7,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -36,7 +37,7 @@ GITLEAKS_TIMEOUT_SECONDS: float = 30
 
 class MemorySecretFoundError(Exception):
     """
-    Raised when a memory write adds lines that the secret scanner flags.
+    Raised when a memory write adds what the secret scanner flags as a secret.
     """
 
 
@@ -47,56 +48,71 @@ class MemorySecretScanError(Exception):
 
 
 @dataclass(frozen=True)
-class _AddedLine:
+class _FindingKey:
+    rule_id: str
+    match: str = field(repr=False)
+    """the matched text, unredacted, which must never reach an error, a log line or an exception"""
+
+
+@dataclass(frozen=True)
+class _Finding:
+    key: _FindingKey
     line_number: int
-    """the 1-based line number in the new content"""
-    text: str
+    """the 1-based line number in the scanned content"""
 
 
 class MemorySecretScanner:
     """
-    Checks the lines a memory write adds for secrets, using gitleaks.
+    Checks the secrets a memory write adds, using gitleaks.
 
-    Only added lines are scanned, so a memory that already holds a secret can still be edited.
+    The new content is scanned whole, so that a secret is seen together with the lines around it, and so is the old
+    content: a finding counts as added when its rule and matched text occur more often in the new content than in the
+    old. Thus, a memory that already holds a secret can still be edited.
     Scanning is off while :data:`GITLEAKS_COMMAND` is None.
     """
 
     _PREAMBLE = "serena memory secret scan"
-    """a harmless first line, so that gitleaks never takes the added lines for a binary file by their first bytes"""
-
-    @staticmethod
-    def _added_lines(old_content: str | None, new_content: str) -> list[_AddedLine]:
-        # split on LF only: str.splitlines also splits on characters such as U+2028, which would change both
-        # the scanned text and the line numbers
-        old_lines = set(old_content.split("\n")) if old_content is not None else set()
-        return [
-            _AddedLine(line_number, text)
-            for line_number, text in enumerate(new_content.split("\n"), start=1)
-            if text and text not in old_lines
-        ]
-
-    @classmethod
-    def _scanner_input(cls, added_lines: list[_AddedLine]) -> str:
-        lines = [cls._PREAMBLE] + [line.text for line in added_lines]
-        return "\n".join(lines) + "\n"
+    """a harmless first line, so that gitleaks never takes the content for a binary file by its first bytes"""
 
     def check(self, old_content: str | None, new_content: str) -> None:
         """
         :param old_content: the memory's current content; None or empty for a new memory
         :param new_content: the content about to be written
-        :raises MemorySecretFoundError: if an added line holds what looks like a secret
+        :raises MemorySecretFoundError: if the new content holds what looks like a secret that the old content does not
         :raises MemorySecretScanError: if gitleaks is missing, fails or times out
         """
         if GITLEAKS_COMMAND is None:
             return
-        added_lines = self._added_lines(old_content, new_content)
-        if not added_lines:
+        new_findings = self._scan(new_content)
+        if not new_findings:
             return
 
-        # run gitleaks on the added lines; it writes no report to /dev/stdout, hence the temporary file
+        # discount the findings that the old content already holds, one occurrence each
+        remaining_old_keys = Counter(finding.key for finding in self._scan(old_content)) if old_content else Counter()
+        added_findings = []
+        for finding in sorted(new_findings, key=lambda f: f.line_number):
+            if remaining_old_keys[finding.key] > 0:
+                remaining_old_keys[finding.key] -= 1
+            else:
+                added_findings.append(finding)
+        if not added_findings:
+            return
+
+        locations = ", ".join(f"{finding.key.rule_id} at line {finding.line_number}" for finding in added_findings)
+        raise MemorySecretFoundError(
+            f"Memory not written: it adds what looks like a secret ({locations}). "
+            "Never store a secret's value in a memory; name where the secret lives instead (a sops key path, a Bitwarden item). "
+            "If this is a false positive, rewrite the line so that no quoted value follows `password:`."
+        )
+
+    def _scan(self, content: str) -> list[_Finding]:
+        assert GITLEAKS_COMMAND is not None
+
+        # run gitleaks with its report in a private temporary file: the report holds the secrets unredacted, and gitleaks
+        # writes no report to /dev/stdout
         fd, report_path = tempfile.mkstemp(prefix="serena-gitleaks-", suffix=".json")
         os.close(fd)
-        command = [GITLEAKS_COMMAND, "stdin", "--no-banner", "--redact", "--report-format", "json", "--report-path", report_path]
+        command = [GITLEAKS_COMMAND, "stdin", "--no-banner", "--report-format", "json", "--report-path", report_path]
         if GITLEAKS_CONFIG_PATH is not None:
             command += ["-c", GITLEAKS_CONFIG_PATH]
         try:
@@ -104,7 +120,7 @@ class MemorySecretScanner:
                 # the scanner's output is discarded: gitleaks can echo a whole inline config, credentials included
                 result = subprocess.run(
                     command,
-                    input=self._scanner_input(added_lines),
+                    input=f"{self._PREAMBLE}\n{content}",
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     encoding="utf-8",
@@ -113,8 +129,8 @@ class MemorySecretScanner:
                 )
             except FileNotFoundError as e:
                 raise self._scan_error(f"the secret scanner '{GITLEAKS_COMMAND}' was not found") from e
-            except subprocess.TimeoutExpired as e:
-                raise self._scan_error(f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds") from e
+            except subprocess.TimeoutExpired:
+                raise self._scan_error(f"the secret scanner timed out after {GITLEAKS_TIMEOUT_SECONDS} seconds") from None
             try:
                 report = Path(report_path).read_text(encoding="utf-8")
             except FileNotFoundError:
@@ -125,27 +141,25 @@ class MemorySecretScanner:
         if report is None:
             raise self._scan_error(f"the secret scanner wrote no report (gitleaks exit code {result.returncode})")
         if result.returncode == 0:
-            return
+            return []
         # gitleaks also exits with 1 on a fatal error, so only a report listing findings counts as findings
-        if result.returncode != 1 or not report.strip():
+        findings = self._parse_report(report, result.returncode) if result.returncode == 1 and report.strip() else []
+        if not findings:
             raise self._scan_error(f"the secret scanner failed (gitleaks exit code {result.returncode}); run gitleaks by hand to see why")
+        return findings
+
+    def _parse_report(self, report: str, returncode: int) -> list[_Finding]:
         try:
-            findings = json.loads(report)
-            if not isinstance(findings, list) or not findings:
-                raise ValueError
+            entries = json.loads(report)
+            if not isinstance(entries, list):
+                raise TypeError
             # StartLine is 1-based and counts the preamble
-            locations = ", ".join(
-                f"{finding['RuleID']} at line {added_lines[finding['StartLine'] - 2].line_number}" for finding in findings
-            )
-        except (ValueError, TypeError, KeyError, IndexError) as e:
+            return [_Finding(_FindingKey(entry["RuleID"], entry["Match"]), entry["StartLine"] - 1) for entry in entries]
+        except (ValueError, TypeError, KeyError):
+            # no exception chaining: a JSONDecodeError keeps the whole report, secrets included
             raise self._scan_error(
-                f"the secret scanner wrote a report that is not a list of findings (gitleaks exit code {result.returncode})"
-            ) from e
-        raise MemorySecretFoundError(
-            f"Memory not written: it adds what looks like a secret ({locations}). "
-            "Never store a secret's value in a memory; name where the secret lives instead (a sops key path, a Bitwarden item). "
-            "If this is a false positive, rewrite the line so that no quoted value follows `password:`."
-        )
+                f"the secret scanner wrote a report that is not a list of findings (gitleaks exit code {returncode})"
+            ) from None
 
     @staticmethod
     def _scan_error(reason: str) -> MemorySecretScanError:
@@ -345,7 +359,7 @@ class MemoryManager:
         :param name: the memory name
         :param content: the memory's full new content
         :param is_tool_context: whether the write comes from a tool, for read-only enforcement
-        :param scan_for_secrets: whether to check the added lines with :class:`MemorySecretScanner`.
+        :param scan_for_secrets: whether to check the write with :class:`MemorySecretScanner`.
             Pass False only for a rewrite that changes nothing but ``mem:`` references.
         :return: a confirmation message
         """

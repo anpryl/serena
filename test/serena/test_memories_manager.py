@@ -511,6 +511,43 @@ class TestMemoryWritesRejectSecrets:
         assert fs_manager.load_memory("wifi") == content
 
     @pytest.mark.usefixtures("gitleaks")
+    def test_replacing_the_value_under_a_kept_password_key_raises(self, fs_manager: MemoryManager) -> None:
+        original = '# Wifi\nthe router password:\n"$ROUTER_PASSWORD"\n'
+        _write(fs_manager, "wifi", original)
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.save_memory("wifi", f'# Wifi\nthe router password:\n"{_FAKE_PASSWORD}"\n', is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == original
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_regex_edit_joining_lines_into_a_password_raises(self, fs_manager: MemoryManager) -> None:
+        original = f'# Wifi\nthe router password:\nsee the note below\n"{_FAKE_PASSWORD}"\n'
+        _write(fs_manager, "wifi", original)
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password at line 2"):
+            fs_manager.edit_memory(
+                "wifi",
+                needle='(password:\\n)see the note below\\n(")',
+                repl="$!1$!2",
+                mode="regex",
+                allow_multiple_occurrences=False,
+                is_tool_context=False,
+            )
+
+        assert fs_manager.load_memory("wifi") == original
+
+    @pytest.mark.usefixtures("gitleaks")
+    def test_duplicating_an_existing_password_raises(self, fs_manager: MemoryManager) -> None:
+        line = f'the router password: "{_FAKE_PASSWORD}"\n'
+        self._write_unscanned(fs_manager, "wifi", "# Wifi\n" + line)
+
+        with pytest.raises(MemorySecretFoundError, match="prose-password"):
+            fs_manager.save_memory("wifi", "# Wifi\n" + line + line, is_tool_context=False)
+
+        assert fs_manager.load_memory("wifi") == "# Wifi\n" + line
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_clean_save_over_a_memory_that_is_not_utf8_succeeds(self, fs_manager: MemoryManager) -> None:
         path = fs_manager.get_memory_file_path("wifi")
         path.parent.mkdir(parents=True, exist_ok=True)
