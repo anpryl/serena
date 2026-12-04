@@ -524,6 +524,18 @@ class TestMemoryWritesRejectSecrets:
         assert fs_manager.load_memory("wifi") == content
 
     @pytest.mark.usefixtures("gitleaks")
+    def test_clean_crlf_save_over_a_crlf_memory_holding_a_password_succeeds(self, fs_manager: MemoryManager) -> None:
+        path = fs_manager.get_memory_file_path("wifi")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f'# Wifi\r\nthe router password:\r\n"{_FAKE_PASSWORD}"\r\n'.encode())
+
+        fs_manager.save_memory(
+            "wifi", f'# Wifi\r\nThe router is in the hallway.\r\nthe router password:\r\n"{_FAKE_PASSWORD}"\r\n', is_tool_context=False
+        )
+
+        assert "The router is in the hallway." in fs_manager.load_memory("wifi")
+
+    @pytest.mark.usefixtures("gitleaks")
     def test_replacing_the_value_under_a_kept_password_key_raises(self, fs_manager: MemoryManager) -> None:
         original = '# Wifi\nthe router password:\n"$ROUTER_PASSWORD"\n'
         _write(fs_manager, "wifi", original)
