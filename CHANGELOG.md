@@ -105,6 +105,10 @@ Status of the `main` branch. Changes prior to the next official version change w
 * CLI:
   - health-check: Remove the "find references" step, as it is not universally supported by language servers (#2253)
 
+* Hooks:
+  - Fix: `remind` interpreted the body of a heredoc as part of the shell command, so writing a file with
+    `cat > notes.md <<EOF` could be denied as a code read if the text mentioned a source file
+
 * Dashboard:
   - Show REPL function usage below tool usage when using the REPL interface, including facade methods
     and `info`, `vars`, `clear`, and `overview`, with separately normalized bar charts.
