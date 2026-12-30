@@ -1354,6 +1354,7 @@ Supported settings:
 | Setting | Default | Description |
 |---|---|---|
 | `ls_path` | managed install | Override the `typescript-language-server` executable path. |
+| `tsdk_path` | managed install | The `lib` directory of the TypeScript installation whose `tsserver.js` serves untrusted projects, instead of the project's own. Needed when `ls_path` is set, as Serena then does not manage an installation. |
 | `typescript_version` | `5.9.3` | Override the bundled `typescript` npm package version Serena installs when `ls_path` is not set. |
 | `typescript_language_server_version` | `5.1.3` | Override the bundled `typescript-language-server` npm package version Serena installs when `ls_path` is not set. |
 | `npm_registry` | `null` | Override the npm registry Serena uses for the managed install. |

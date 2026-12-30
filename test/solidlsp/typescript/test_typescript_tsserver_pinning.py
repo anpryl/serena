@@ -50,6 +50,15 @@ def test_untrusted_project_pins_tsserver_of_requested_versions(tmp_path: Path) -
     assert initialization_options["tsserver"] == {"path": str(tsdk_path)}
 
 
+def test_untrusted_project_pins_configured_installation(tmp_path: Path) -> None:
+    tsdk_path = _create_managed_installation(tmp_path, install_dirname="elsewhere")
+    server = _create_server(tmp_path, is_project_trusted=False, custom_settings={"tsdk_path": str(tsdk_path)})
+
+    initialization_options = server._create_base_initialize_params()["initializationOptions"]
+
+    assert initialization_options["tsserver"] == {"path": str(tsdk_path)}
+
+
 def test_untrusted_project_without_managed_installation_fails(tmp_path: Path) -> None:
     """A missing managed installation must fail loudly; falling back would load the project's own tsserver."""
     server = _create_server(tmp_path, is_project_trusted=False)

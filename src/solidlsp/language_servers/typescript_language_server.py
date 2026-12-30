@@ -382,8 +382,13 @@ class TypeScriptLanguageServer(SolidLanguageServer):
     def _get_pinned_tsdk_path(self) -> str:
         """
         :return: the path of the TypeScript ``lib`` directory to which tsserver is to be pinned, i.e. the
-            TypeScript installation that is managed by SolidLSP rather than provided by the project
+            TypeScript installation that is configured by ``tsdk_path`` or else managed by SolidLSP, rather than
+            provided by the project
         """
+        configured_path = self._custom_settings.get("tsdk_path")
+        if configured_path:
+            return os.path.expanduser(configured_path)
+
         install_dir = _get_install_dir(
             self._ls_resources_dir,
             self._custom_settings.get("typescript_version", DEFAULT_TYPESCRIPT_VERSION),
@@ -413,6 +418,7 @@ class TypeScriptLanguageServer(SolidLanguageServer):
                 f"Cannot pin tsserver for untrusted project {self.repository_root_path}: no TypeScript "
                 f"installation at {tsdk_path}. Refusing to continue without the pin, because the project's "
                 f"own node_modules/typescript would be executed instead. Either mark the project as trusted, "
+                f"set 'tsdk_path' for typescript to the lib directory of a TypeScript installation, "
                 f"or drop the 'ls_path'/'ls_base_cmd' setting for typescript so that the TypeScript "
                 f"installation is managed here."
             )
