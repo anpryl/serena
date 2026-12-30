@@ -420,7 +420,10 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             yield self.PlainEditedFile(relative_path, self.project)
             return
         with lang_server.open_file(relative_path) as file_buffer:
-            yield self.EditedFile(lang_server, relative_path, file_buffer)
+            try:
+                yield self.EditedFile(lang_server, relative_path, file_buffer)
+            finally:
+                lang_server.discard_unsaved_contents(relative_path)
 
     def _get_code_file_content(self, relative_path: str) -> str:
         """Get the content of a file using the language server."""

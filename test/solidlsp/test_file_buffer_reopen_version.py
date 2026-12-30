@@ -5,11 +5,15 @@ notifications for edits do; reusing the number breaks everything a server keys o
 
 import hashlib
 import os
+import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from solidlsp.language_servers.astro_language_server import AstroLanguageServer, AstroTypeScriptServer
+from solidlsp.language_servers.vue_language_server import VueLanguageServer, VueTypeScriptServer
 from solidlsp.ls import LSPFileBuffer, SolidLanguageServer
 
 
@@ -167,11 +171,16 @@ def test_a_file_rewritten_in_place_with_equal_size_and_modification_time_is_read
     assert buffer.contents == "x = 2\n"
 
 
-def test_a_buffer_stays_open_for_a_call_that_starts_while_another_one_ends(tmp_path) -> None:
-    path = tmp_path / "main.py"
-    path.write_text("x = 1\n", encoding="utf-8")
+def _language_server_without_open_files(tmp_path) -> MagicMock:
+    (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
     language_server = MagicMock(repository_root_path=str(tmp_path), open_file_buffers={}, _encoding="utf-8")
     language_server._path_contains_dots.return_value = False
+    return language_server
+
+
+def test_a_buffer_stays_open_for_a_call_that_starts_while_another_one_ends(tmp_path) -> None:
+    path = tmp_path / "main.py"
+    language_server = _language_server_without_open_files(tmp_path)
     notify = language_server.server.notify
     ending_call = SolidLanguageServer.open_file(language_server, "main.py")
     ending_call.__enter__()
@@ -220,3 +229,85 @@ def test_contents_changed_and_changed_back_are_another_revision(tmp_path) -> Non
     buffer.contents = "x = 1\n"
 
     assert buffer.revision() != revision
+
+
+def test_an_edit_survives_a_reading_of_the_file_that_ends_after_it(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    time.sleep(0.02)  # beyond the resolution of file times
+    buffer.abs_path.chmod(0o600)
+
+    def read_during_which_the_file_is_edited(path: str, encoding: str) -> str:
+        text = Path(path).read_text(encoding)
+        buffer.contents = "x = 2\n"
+        return text
+
+    with monkeypatch.context() as overlapping:
+        overlapping.setattr("solidlsp.ls.FileUtils.read_file", read_during_which_the_file_is_edited)
+        _ = buffer.contents
+
+    assert buffer.contents == "x = 2\n"
+
+
+def test_a_call_can_open_a_file_that_another_one_is_closing(tmp_path) -> None:
+    language_server = _language_server_without_open_files(tmp_path)
+    notify = language_server.server.notify
+    events: list[str] = []
+    notify.did_open_text_document.side_effect = lambda _: events.append("open")
+
+    def use_file() -> None:
+        with SolidLanguageServer.open_file(language_server, "main.py"):
+            events.append("use")
+
+    starting_call = threading.Thread(target=use_file)
+
+    def close(_: object) -> None:
+        if not starting_call.ident:
+            starting_call.start()
+            starting_call.join(timeout=0.2)
+        events.append("close")
+
+    notify.did_close_text_document.side_effect = close
+    use_file()
+    starting_call.join(timeout=5)
+
+    assert events == ["open", "use", "close", "open", "use", "close"]
+    assert not language_server.open_file_buffers
+
+
+def test_calls_that_open_a_file_at_the_same_time_share_its_buffer(tmp_path) -> None:
+    language_server = _language_server_without_open_files(tmp_path)
+    other_call = SolidLanguageServer.open_file(language_server, "main.py")
+    others = []
+
+    def open_in_the_other_call(_: str) -> str:
+        language_server._get_language_id_for_file.side_effect = None
+        others.append(other_call.__enter__())
+        return "python"
+
+    language_server._get_language_id_for_file.side_effect = open_in_the_other_call
+    with SolidLanguageServer.open_file(language_server, "main.py") as buffer:
+        assert others == [buffer]
+        other_call.__exit__(None, None, None)
+
+    language_server.server.notify.did_open_text_document.assert_called_once()
+    language_server.server.notify.did_close_text_document.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "server_class, companion_class", [(VueLanguageServer, VueTypeScriptServer), (AstroLanguageServer, AstroTypeScriptServer)]
+)
+def test_unsaved_contents_end_in_the_companion_server_too(tmp_path, server_class: type, companion_class: type) -> None:
+    server, companion = object.__new__(server_class), object.__new__(companion_class)
+    for language_server in (server, companion):
+        language_server.repository_root_path = str(tmp_path)
+        buffer = _buffer(tmp_path, MagicMock())
+        buffer.contents = "x = 2\n"
+        language_server.open_file_buffers = {buffer.uri: buffer}
+    server.repo_path = str(tmp_path)
+    server._ts_server = companion
+    server._ts_server_started = True
+
+    server.discard_unsaved_contents("main.py")
+
+    for language_server in (server, companion):
+        assert [buffer.contents for buffer in language_server.open_file_buffers.values()] == ["x = 1\n"]

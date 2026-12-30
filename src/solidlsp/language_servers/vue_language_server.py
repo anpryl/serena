@@ -542,6 +542,14 @@ class VueLanguageServer(SolidLanguageServer):
         )
         return deleted_text
 
+    @override
+    def discard_unsaved_contents(self, relative_file_path: str) -> None:
+        super().discard_unsaved_contents(relative_file_path)
+        self._forward_edit_to_ts_server_if_needed(
+            relative_file_path,
+            lambda: self._ts_server.discard_unsaved_contents(relative_file_path),  # type: ignore[union-attr]
+        )
+
     @classmethod
     def _setup_runtime_dependencies(cls, config: LanguageServerConfig, solidlsp_settings: SolidLSPSettings) -> tuple[list[str], str, str]:
         is_node_installed = shutil.which("node") is not None

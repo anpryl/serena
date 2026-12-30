@@ -115,11 +115,10 @@ class LSPFileBuffer:
         self.abs_path = abs_path
         self.language_server = language_server
         self.uri = uri
-        self._read_file_state: tuple[int, ...] | None = None
-        self._contents: str | None = None
-        self._has_unsaved_contents = False
+        self._read_from_disk: tuple[tuple[int, ...], str] | None = None
+        self._unsaved_contents: str | None = None
         self._num_contents_set = 0
-        self._passed_to_ls: tuple[str, tuple[int, ...] | None] | None = None
+        self._passed_to_ls: tuple[str, tuple[tuple[int, ...], str] | None] | None = None
         self._ls_notification_lock = threading.RLock()
         self.version = version
         self.language_id = language_id
@@ -141,7 +140,7 @@ class LSPFileBuffer:
         # (locked, as overlapping calls must not send versions out of order)
         with self._ls_notification_lock:
             current_contents = self.contents
-            to_be_passed = (current_contents, self._read_file_state)
+            to_be_passed = (current_contents, self._read_from_disk)
             if not self._is_open_in_ls:
                 self.language_server.server.notify.did_open_text_document(
                     {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
@@ -197,14 +196,19 @@ class LSPFileBuffer:
         return self._is_open_in_ls
 
     def close(self) -> None:
-        if self._is_open_in_ls:
-            self.language_server.server.notify.did_close_text_document(
-                {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
-                    LSPConstants.TEXT_DOCUMENT: {
-                        LSPConstants.URI: self.uri,
+        """
+        Closes the file in the language server unless the buffer is in use (again).
+        """
+        with self._ls_notification_lock:
+            if self._is_open_in_ls and self.ref_count == 0:
+                self.language_server.server.notify.did_close_text_document(
+                    {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
+                        LSPConstants.TEXT_DOCUMENT: {
+                            LSPConstants.URI: self.uri,
+                        }
                     }
-                }
-            )
+                )
+                self._is_open_in_ls = False
 
     def ensure_open_in_ls(self) -> None:
         """
@@ -214,35 +218,40 @@ class LSPFileBuffer:
         """
         self._open_in_ls()
 
+    def _get_file_state(self) -> tuple[int, ...]:
+        status = self.abs_path.stat()
+        return status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size
+
     @property
     def contents(self) -> str:
-        status = self.abs_path.stat()
-        file_state = (status.st_mtime_ns, status.st_ino, status.st_size, status.st_ctime_ns)
-        if self._contents is None or self._is_read_file_state_outdated(file_state):
-            self._contents = FileUtils.read_file(str(self.abs_path), self.encoding)
-            self._read_file_state = file_state
-            self._has_unsaved_contents = False
-        return self._contents
+        """
+        The contents set for the buffer, if any, else those of the file on disk
+        """
+        unsaved_contents = self._unsaved_contents
+        if unsaved_contents is not None:
+            return unsaved_contents
 
-    def _is_read_file_state_outdated(self, file_state: tuple[int, ...]) -> bool:
-        if self._read_file_state is None:
-            return False
-        if self._has_unsaved_contents:
-            # the change time alone also differs after a change of permissions, which must not discard the contents
-            return file_state[:-1] != self._read_file_state[:-1]
-        return file_state != self._read_file_state
+        file_state = self._get_file_state()
+        read_from_disk = self._read_from_disk
+        if read_from_disk is None or read_from_disk[0] != file_state:
+            read_from_disk = file_state, FileUtils.read_file(str(self.abs_path), self.encoding)
+            self._read_from_disk = read_from_disk
+        return read_from_disk[1]
 
     @contents.setter
     def contents(self, new_contents: str) -> None:
         """
         Sets new contents for the file buffer (in-memory change only).
         Persistence of the change to disk must be handled separately.
+        The contents of the file on disk do not count until `discard_unsaved_contents` is called.
 
         :param new_contents: the new contents to set
         """
-        self._contents = new_contents
-        self._has_unsaved_contents = True
+        self._unsaved_contents = new_contents
         self._num_contents_set += 1
+
+    def discard_unsaved_contents(self) -> None:
+        self._unsaved_contents = None
 
     @property
     def content_hash(self) -> str:
@@ -258,8 +267,7 @@ class LSPFileBuffer:
         :return: a value that stays equal only while neither the contents nor the file on disk are written to, not even with
             the contents they had before
         """
-        status = self.abs_path.stat()
-        file_state = (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
+        file_state = self._get_file_state()
         return self.content_hash, self._num_contents_set, file_state
 
     def split_lines(self) -> list[str]:
@@ -605,6 +613,7 @@ class SolidLanguageServer(ABC):
         default language identifier to be passed to the language server in `textDocument/didOpen` notifications.
         """
         self.open_file_buffers: dict[str, LSPFileBuffer] = {}
+        self._open_file_buffers_lock = threading.Lock()
         self.ls_id = ls_id
         """
         identifies the language server (not to be confused with the language_id passed to the language server)
@@ -1487,36 +1496,42 @@ class SolidLanguageServer(ABC):
             absolute_file_path = absolute_file_path.resolve()
         uri = absolute_file_path.as_uri()
 
-        if uri in self.open_file_buffers:
-            fb = self.open_file_buffers[uri]
-            assert fb.uri == uri
-            assert fb.ref_count >= 1
+        language_id = self._get_language_id_for_file(relative_file_path)
 
+        # register the buffer and count the reference
+        with self._open_file_buffers_lock:
+            fb = self.open_file_buffers.get(uri)
+            if fb is None:
+                fb = LSPFileBuffer(
+                    abs_path=absolute_file_path,
+                    uri=uri,
+                    encoding=self._encoding,
+                    version=0,
+                    language_id=language_id,
+                    ref_count=0,
+                    language_server=self,
+                    open_in_ls=False,
+                )
+                self.open_file_buffers[uri] = fb
             fb.ref_count += 1
-        else:
-            version = 0
-            language_id = self._get_language_id_for_file(relative_file_path)
-            fb = LSPFileBuffer(
-                abs_path=absolute_file_path,
-                uri=uri,
-                encoding=self._encoding,
-                version=version,
-                language_id=language_id,
-                ref_count=1,
-                language_server=self,
-                open_in_ls=False,
-            )
-            self.open_file_buffers[uri] = fb
 
         try:
             if open_in_ls:
                 fb.ensure_open_in_ls()
             yield fb
         finally:
-            fb.ref_count -= 1
-            if fb.ref_count == 0:
-                fb.close()
-                del self.open_file_buffers[uri]
+            with self._open_file_buffers_lock:
+                fb.ref_count -= 1
+                is_unused = fb.ref_count == 0
+            if is_unused:
+                # close the buffer while it is still registered, so that a call that opens the file meanwhile uses it again
+                # and its didOpen cannot overtake the didClose
+                try:
+                    fb.close()
+                finally:
+                    with self._open_file_buffers_lock:
+                        if fb.ref_count == 0 and self.open_file_buffers.get(uri) is fb:
+                            del self.open_file_buffers[uri]
 
     @contextmanager
     def _open_file_context(
@@ -1597,6 +1612,16 @@ class SolidLanguageServer(ABC):
         )
         file_buffer.apply_edit(new_contents)
         return deleted_text
+
+    def discard_unsaved_contents(self, relative_file_path: str) -> None:
+        """
+        Lets the contents on disk count again for a file that was edited, i.e. after the edits were saved or given up.
+
+        :param relative_file_path: the relative path of the edited file
+        """
+        file_buffer = self.open_file_buffers.get(self._resolve_file_uri(relative_file_path))
+        if file_buffer is not None:
+            file_buffer.discard_unsaved_contents()
 
     def _send_definition_request(self, definition_params: DefinitionParams) -> Definition | list[LocationLink] | None:
         return self.server.send.definition(definition_params)
