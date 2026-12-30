@@ -101,6 +101,19 @@ class LSPFileBuffer:
     This class is used to store the contents of an open LSP file in memory.
     """
 
+    @dataclass(frozen=True, eq=False)
+    class _UnsavedContents:
+        """
+        The contents of an edit that is not saved yet, or none.
+        Instances are compared by identity: each one stands for the time between two changes, whatever the contents.
+        """
+
+        contents: str | None = None
+        thread: threading.Thread | None = None
+        """
+        the thread that makes the edit
+        """
+
     def __init__(
         self,
         abs_path: Path,
@@ -116,8 +129,7 @@ class LSPFileBuffer:
         self.language_server = language_server
         self.uri = uri
         self._read_from_disk: tuple[tuple[int, ...], str] | None = None
-        self._unsaved_contents: str | None = None
-        self._num_contents_set = 0
+        self._unsaved = self._UnsavedContents()
         self._passed_to_ls: tuple[str, tuple[tuple[int, ...], str] | None] | None = None
         self._ls_notification_lock = threading.RLock()
         self.version = version
@@ -201,14 +213,17 @@ class LSPFileBuffer:
         """
         with self._ls_notification_lock:
             if self._is_open_in_ls and self.ref_count == 0:
-                self.language_server.server.notify.did_close_text_document(
-                    {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
-                        LSPConstants.TEXT_DOCUMENT: {
-                            LSPConstants.URI: self.uri,
+                try:
+                    self.language_server.server.notify.did_close_text_document(
+                        {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
+                            LSPConstants.TEXT_DOCUMENT: {
+                                LSPConstants.URI: self.uri,
+                            }
                         }
-                    }
-                )
-                self._is_open_in_ls = False
+                    )
+                finally:
+                    self._is_open_in_ls = False
+                    self.version += 1  # for the text sent if the file is opened again
 
     def ensure_open_in_ls(self) -> None:
         """
@@ -225,11 +240,13 @@ class LSPFileBuffer:
     @property
     def contents(self) -> str:
         """
-        The contents set for the buffer, if any, else those of the file on disk
+        The contents of an edit that is not saved yet, if any, else those of the file on disk
         """
-        unsaved_contents = self._unsaved_contents
-        if unsaved_contents is not None:
-            return unsaved_contents
+        return self._get_contents(self._unsaved)
+
+    def _get_contents(self, unsaved: _UnsavedContents) -> str:
+        if unsaved.contents is not None:
+            return unsaved.contents
 
         file_state = self._get_file_state()
         read_from_disk = self._read_from_disk
@@ -247,28 +264,36 @@ class LSPFileBuffer:
 
         :param new_contents: the new contents to set
         """
-        self._unsaved_contents = new_contents
-        self._num_contents_set += 1
+        with self._ls_notification_lock:
+            self._unsaved = self._UnsavedContents(new_contents, threading.current_thread())
 
     def discard_unsaved_contents(self) -> None:
-        self._unsaved_contents = None
+        """
+        Lets the contents on disk count again if the unsaved contents were set by the calling thread, i.e. not by an overlapping edit.
+        """
+        with self._ls_notification_lock:
+            if self._unsaved.thread is threading.current_thread():
+                self._unsaved = self._UnsavedContents()
 
     @property
     def content_hash(self) -> str:
-        contents = self.contents
+        return self._get_content_hash(self.contents)
+
+    def _get_content_hash(self, contents: str) -> str:
         hashed_contents = self._hashed_contents
         if hashed_contents is None or hashed_contents[0] is not contents:
             hashed_contents = contents, hashlib.md5(contents.encode(self.encoding)).hexdigest()
             self._hashed_contents = hashed_contents
         return hashed_contents[1]
 
-    def revision(self) -> tuple[str, int, tuple[int, ...]]:
+    def revision(self) -> tuple[str, object, tuple[int, ...]]:
         """
         :return: a value that stays equal only while neither the contents nor the file on disk are written to, not even with
             the contents they had before
         """
+        unsaved = self._unsaved
         file_state = self._get_file_state()
-        return self.content_hash, self._num_contents_set, file_state
+        return self._get_content_hash(self._get_contents(unsaved)), unsaved, file_state
 
     def split_lines(self) -> list[str]:
         """Splits the contents of the file into lines."""
@@ -1530,7 +1555,7 @@ class SolidLanguageServer(ABC):
                     fb.close()
                 finally:
                     with self._open_file_buffers_lock:
-                        if fb.ref_count == 0 and self.open_file_buffers.get(uri) is fb:
+                        if fb.ref_count == 0 and not fb.is_open_in_ls and self.open_file_buffers.get(uri) is fb:
                             del self.open_file_buffers[uri]
 
     @contextmanager
@@ -1615,7 +1640,7 @@ class SolidLanguageServer(ABC):
 
     def discard_unsaved_contents(self, relative_file_path: str) -> None:
         """
-        Lets the contents on disk count again for a file that was edited, i.e. after the edits were saved or given up.
+        Lets the contents on disk count again for a file that the calling thread edited, i.e. after its edits were saved or given up.
 
         :param relative_file_path: the relative path of the edited file
         """

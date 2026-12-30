@@ -252,7 +252,13 @@ def test_a_call_can_open_a_file_that_another_one_is_closing(tmp_path) -> None:
     language_server = _language_server_without_open_files(tmp_path)
     notify = language_server.server.notify
     events: list[str] = []
-    notify.did_open_text_document.side_effect = lambda _: events.append("open")
+    versions: list[int] = []
+
+    def open_document(params: dict) -> None:
+        events.append("open")
+        versions.append(params["textDocument"]["version"])
+
+    notify.did_open_text_document.side_effect = open_document
 
     def use_file() -> None:
         with SolidLanguageServer.open_file(language_server, "main.py"):
@@ -271,6 +277,58 @@ def test_a_call_can_open_a_file_that_another_one_is_closing(tmp_path) -> None:
     starting_call.join(timeout=5)
 
     assert events == ["open", "use", "close", "open", "use", "close"]
+    assert versions[0] < versions[1]
+    assert not language_server.open_file_buffers
+
+
+def test_a_call_that_ends_late_does_not_part_later_calls_from_the_buffer(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    language_server = _language_server_without_open_files(tmp_path)
+    notify = language_server.server.notify
+    events: list[str] = []
+    notify.did_open_text_document.side_effect = lambda _: events.append("open")
+    notify.did_close_text_document.side_effect = lambda _: events.append("close")
+    first_has_closed, second_is_closing, third_has_opened = threading.Event(), threading.Event(), threading.Event()
+    close = LSPFileBuffer.close
+
+    def close_in_forced_order(buffer: LSPFileBuffer) -> None:
+        if threading.current_thread() is first:
+            close(buffer)
+            first_has_closed.set()
+            second_is_closing.wait(5)
+        elif threading.current_thread() is second:
+            second_is_closing.set()
+            third_has_opened.wait(5)
+            close(buffer)
+        else:
+            close(buffer)
+
+    monkeypatch.setattr(LSPFileBuffer, "close", close_in_forced_order)
+
+    def use_file() -> None:
+        with SolidLanguageServer.open_file(language_server, "main.py"):
+            pass
+
+    first, second = threading.Thread(target=use_file), threading.Thread(target=use_file)
+    first.start()
+    assert first_has_closed.wait(5)
+    second.start()
+    first.join(5)
+    with SolidLanguageServer.open_file(language_server, "main.py"):
+        third_has_opened.set()
+        second.join(5)
+        assert events == ["open", "close", "open"]
+
+    assert events == ["open", "close", "open", "close"]
+    assert not language_server.open_file_buffers
+
+
+def test_a_file_that_could_not_be_closed_leaves_no_buffer(tmp_path) -> None:
+    language_server = _language_server_without_open_files(tmp_path)
+    language_server.server.notify.did_close_text_document.side_effect = BrokenPipeError
+
+    with pytest.raises(BrokenPipeError), SolidLanguageServer.open_file(language_server, "main.py"):
+        pass
+
     assert not language_server.open_file_buffers
 
 
@@ -311,3 +369,27 @@ def test_unsaved_contents_end_in_the_companion_server_too(tmp_path, server_class
 
     for language_server in (server, companion):
         assert [buffer.contents for buffer in language_server.open_file_buffers.values()] == ["x = 1\n"]
+
+
+def test_symbols_of_an_edit_that_was_given_up_are_not_cached(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    language_server = MagicMock()
+    language_server._open_file_context.return_value.__enter__.return_value = buffer
+    cache = language_server._raw_document_symbols_cache
+    cache.get_value.return_value = None
+    md5 = hashlib.md5
+
+    def md5_during_which_the_file_is_edited(data: bytes) -> object:
+        monkeypatch.setattr("solidlsp.ls.hashlib.md5", md5)
+        buffer.contents = "def unsaved(): pass\n"
+        return md5(data)
+
+    def symbols_during_which_the_edit_is_given_up(*_: object, **__: object) -> list[dict]:
+        buffer.discard_unsaved_contents()
+        return [{"name": "unsaved"}]
+
+    monkeypatch.setattr("solidlsp.ls.hashlib.md5", md5_during_which_the_file_is_edited)
+    language_server._request_raw_document_symbols.side_effect = symbols_during_which_the_edit_is_given_up
+    SolidLanguageServer._get_raw_document_symbols(language_server, "main.py", buffer)
+
+    cache.put.assert_not_called()

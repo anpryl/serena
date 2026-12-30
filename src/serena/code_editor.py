@@ -105,6 +105,11 @@ class CodeEditor(Generic[TSymbol], ABC):
                 self.delete_text_between_positions(start_pos, PositionInFile(end["line"], end["character"]))
                 self.insert_text_at_position(start_pos, edit["newText"])
 
+        def discard_unsaved_contents(self) -> None:
+            """
+            Gives up the contents of the edit that are kept beyond this instance; to be called when the edit ends.
+            """
+
     class PlainEditedFile(EditedFile):
         """
         A file edited in memory and written to disk without any language server.
@@ -165,9 +170,12 @@ class CodeEditor(Generic[TSymbol], ABC):
         if FileProxy.is_external_path(relative_path, self.project):
             raise ValueError(f"Cannot edit external file: {relative_path}")
         with self._open_file_context(relative_path) as edited_file:
-            yield edited_file
-            # save the file
-            self._save_edited_file(edited_file)
+            try:
+                yield edited_file
+                # save the file
+                self._save_edited_file(edited_file)
+            finally:
+                edited_file.discard_unsaved_contents()
 
     def _save_edited_file(self, edited_file: "CodeEditor.EditedFile") -> None:
         abs_path = os.path.join(self.project_root, edited_file.relative_path)
@@ -412,6 +420,9 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
         def apply_text_edits(self, text_edits: list[ls_types.TextEdit]) -> None:
             return self._lang_server.apply_text_edits_to_file(self.relative_path, text_edits)
 
+        def discard_unsaved_contents(self) -> None:
+            self._lang_server.discard_unsaved_contents(self.relative_path)
+
     @contextmanager
     def _open_file_context(self, relative_path: str) -> Iterator["CodeEditor.EditedFile"]:
         # an edit neither starts a language server nor needs one: the file's server only follows it if it is running
@@ -420,10 +431,7 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             yield self.PlainEditedFile(relative_path, self.project)
             return
         with lang_server.open_file(relative_path) as file_buffer:
-            try:
-                yield self.EditedFile(lang_server, relative_path, file_buffer)
-            finally:
-                lang_server.discard_unsaved_contents(relative_path)
+            yield self.EditedFile(lang_server, relative_path, file_buffer)
 
     def _get_code_file_content(self, relative_path: str) -> str:
         """Get the content of a file using the language server."""
