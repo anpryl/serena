@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -17,6 +18,9 @@ def find_project_root(root: str | Path | None = None, start: str | Path | None =
     .serena/project.yml first and only then for .git) ensures a git worktree
     nested under another Serena project resolves to the worktree itself, instead
     of being hijacked by the ancestor project's .serena/project.yml.
+
+    The home folder and the folders for temporary files are never a project root, even with a marker of their own: they hold
+    unrelated files, which would all belong to that project.
 
     :param root: If provided, constrains the search to this directory and below
                  (acts as a virtual filesystem root). Search stops at this boundary.
@@ -39,7 +43,10 @@ def find_project_root(root: str | Path | None = None, start: str | Path | None =
     # Serena project (.serena/project.yml) or a git root (.git, a dir or a worktree
     # pointer file). This keeps a nested git worktree from being hijacked by an
     # ancestor's .serena/project.yml.
+    shared_folders = {Path(folder).resolve() for folder in (Path.home(), "/tmp", tempfile.gettempdir())}
     for directory in ancestors():
+        if directory in shared_folders:
+            continue
         if (directory / ".serena" / "project.yml").is_file() or (directory / ".git").exists():
             return str(directory)
 

@@ -298,14 +298,11 @@ backend gets no list, so `code-guard` passes its files. `code-guard` and `code-g
 install both or neither. Setup installs neither `remind`, which `code-guard` replaces, nor `auto-approve`. If you add
 `auto-approve` by hand, note that in `auto` mode it allows Serena's edit tools without auto mode's own check.
 
-**Trust.** A project inside a Claude Code working directory (the launch folder, or a folder added with `/add-dir`)
-is trusted as a fresh launch there would be, so `trusted_project_path_patterns` decides. A project counts as inside
-when its root lies inside a working directory or a working directory lies inside its root. A project outside
-every working directory, which a call reaches by an absolute path or a `cwd` elsewhere (for example a sibling
-worktree), runs in Serena's [untrusted mode](trusted-projects-config). Its `activation_command` and its
-project-level `ls_specific_settings` are ignored. A setting that such a project needs, such as `ls_path`, must go in
-the global `serena_config.yml`. The router reads the working directories from the client's MCP roots. Without
-roots, only the launch folder counts. With `--untrusted` on the router, every child runs untrusted.
+**Trust.** A project is trusted as in a fresh launch there: `trusted_project_path_patterns` in the global
+`serena_config.yml` decides, wherever the project lies. By default every project is trusted, so Serena runs the
+`activation_command` and the language servers that a project configures, also in a repository that an agent cloned.
+Narrow the patterns to change that. With `--untrusted` on the router, every child runs in Serena's
+[untrusted mode](trusted-projects-config).
 
 **One language server per language.** Claude Code's code-intelligence plugins start their own language server for
 each language they support. For a language that Serena also serves, two servers then run, which costs memory and
@@ -321,7 +318,6 @@ Each child also has its own language servers, and two Claude Code sessions on on
   configuration, so it lists the same tools in every project. A tool that one project excludes is still listed, and
   a call to it in that project fails. An optional tool that a project includes is not listed, unless the global
   configuration includes it as well.
-- **Outside the working directories,** a project runs untrusted (see **Trust** above).
 - **`.serena/` in a followed folder.** A child on a project without `.serena/project.yml` creates it, along with
   a cache, as a fresh launch does. In a git worktree, `git worktree remove` then needs `--force`.
 - **`code-guard` covers only projects opened in this session.** The first `Read` in a project that has no child yet

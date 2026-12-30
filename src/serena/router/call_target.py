@@ -20,8 +20,6 @@ class CallTarget:
     """the real path of the project root the call runs on"""
     caller_dir: Path
     """the real path of the folder the caller works in"""
-    trusted: bool = True
-    """whether the project may run project-defined programs"""
 
 
 class CallRefusedError(Exception):

@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import time
-import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -23,7 +22,7 @@ import psutil
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp_types import CallToolResult, ErrorData, ListRootsResult, Root
+from mcp_types import CallToolResult
 
 from serena.config.serena_config import SerenaConfig
 from serena.router.call_target import CallTarget
@@ -31,7 +30,6 @@ from serena.router.child_pool import AnswerLimits, ChildFailedError, ChildOption
 from serena.router.project_facts import CodeFileList, ProjectInspector
 from serena.router.router import Router
 from serena.router.status_file import StatusFile
-from serena.router.working_directories import WorkingDirectories
 from solidlsp.ls_config import LanguageServerId
 from test.conftest import get_repo_path
 
@@ -45,11 +43,10 @@ HEADER_PREFIX = "[serena project "
 ACTIVATION_PREFIX = "<serena>"
 MAX_RESULT_SIZE_KEY = "anthropic/maxResultSizeChars"
 ALWAYS_LOAD_KEY = "anthropic/alwaysLoad"
-CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities"
 CLAUDE_CODE_META = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
     "io.modelcontextprotocol/clientInfo": {"name": "claude-code", "title": "Claude Code", "version": "2.1.328"},
-    CAPABILITIES_META_KEY: {"roots": {"listChanged": True}, "elicitation": {"form": {}, "url": {}}},
+    "io.modelcontextprotocol/clientCapabilities": {"roots": {"listChanged": True}, "elicitation": {"form": {}, "url": {}}},
 }
 # the source repo accumulates an ignored .serena folder (memories, caches) whenever other tests run in it in place
 _COPY_IGNORE = shutil.ignore_patterns(".serena", "__pycache__")
@@ -112,7 +109,6 @@ class RouterHarness:
         self.session: ClientSession | None = None
         self._claude_code_call: Callable[..., Awaitable[dict[str, Any]]] | None = None
         self.router_pid = 0
-        self.roots: list[Path] | None = None
         self.instructions: str | None = None
 
     def config_file(self) -> Path:
@@ -122,25 +118,19 @@ class RouterHarness:
     async def running(self) -> AsyncIterator["RouterHarness"]:
         async with (
             stdio_client(self._server_parameters(), errlog=open(os.devnull, "w")) as (read, write),
-            ClientSession(read, write, list_roots_callback=self._list_roots) as session,
+            ClientSession(read, write) as session,
         ):
             self.instructions = (await session.initialize()).instructions
             self.session = session
             yield self
 
     @asynccontextmanager
-    async def opened_by_claude_code(self, declares_roots: bool = True) -> AsyncIterator["RouterHarness"]:
+    async def opened_by_claude_code(self) -> AsyncIterator["RouterHarness"]:
         """
         Starts the router and opens the connection over raw stdio with the requests Claude Code 2.1.328 sends: protocol
         2026-07-28 named in each request's ``_meta``, with no ``initialize`` and no ``notifications/initialized``.
         Enters once the tool list is answered, without calling a tool; :meth:`call_as_claude_code` calls one.
-
-        :param declares_roots: whether the ``_meta`` of each request declares the ``roots`` client capability
         """
-        capabilities = dict(CLAUDE_CODE_META[CAPABILITIES_META_KEY])
-        if not declares_roots:
-            del capabilities["roots"]
-        meta = {**CLAUDE_CODE_META, CAPABILITIES_META_KEY: capabilities}
         parameters = self._server_parameters()
         process = await asyncio.create_subprocess_exec(
             parameters.command,
@@ -156,7 +146,7 @@ class RouterHarness:
         stdin, stdout = process.stdin, process.stdout
 
         async def request(request_id: str | int, method: str, **params: Any) -> None:
-            message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {"_meta": meta, **params}}
+            message = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": {"_meta": CLAUDE_CODE_META, **params}}
             stdin.write(json.dumps(message).encode() + b"\n")
             await stdin.drain()
 
@@ -184,12 +174,11 @@ class RouterHarness:
             await response_to(3)
             next_request_id = 4
 
-            async def call_tool(tool: str, arguments: dict[str, Any], input_responses: dict[str, Any] | None = None) -> dict[str, Any]:
+            async def call_tool(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 nonlocal next_request_id
                 request_id = next_request_id
                 next_request_id += 1
-                extra = {} if input_responses is None else {"inputResponses": input_responses}
-                await request(request_id, "tools/call", name=tool, arguments=arguments, **extra)
+                await request(request_id, "tools/call", name=tool, arguments=arguments)
                 return (await response_to(request_id))["result"]
 
             self._claude_code_call = call_tool
@@ -202,17 +191,14 @@ class RouterHarness:
                 process.kill()
                 await process.wait()
 
-    async def call_as_claude_code(
-        self, tool: str, cwd: Path, input_responses: dict[str, Any] | None = None, **arguments: Any
-    ) -> dict[str, Any]:
+    async def call_as_claude_code(self, tool: str, cwd: Path, **arguments: Any) -> dict[str, Any]:
         """
         Sends a ``tools/call`` over the connection opened by :meth:`opened_by_claude_code`.
 
-        :param input_responses: the ``inputResponses`` of a retry after an ``input_required`` result
         :return: the raw JSON ``result`` of the response
         """
         assert self._claude_code_call is not None
-        return await self._claude_code_call(tool, {"cwd": str(cwd), **arguments}, input_responses)
+        return await self._claude_code_call(tool, {"cwd": str(cwd), **arguments})
 
     def _server_parameters(self) -> StdioServerParameters:
         return StdioServerParameters(
@@ -236,18 +222,6 @@ class RouterHarness:
             env={**os.environ, "SERENA_HOME": str(self.home)},
             cwd=getattr(self, self.launch_in),
         )
-
-    async def _list_roots(self, _context: Any) -> ListRootsResult | ErrorData:
-        if self.roots is None:
-            return ErrorData(code=-32601, message="no roots")
-        return ListRootsResult(roots=[Root(uri=path.as_uri()) for path in self.roots])
-
-    async def change_roots(self, roots: list[Path]) -> None:
-        assert self.session is not None
-        self.roots = roots
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            await self.session.send_roots_list_changed()  # ty: ignore[deprecated]
 
     def make_activation_marker(self, project: Path) -> Path:
         """
@@ -612,70 +586,23 @@ def _cmdline(process: psutil.Process) -> list[str]:
 
 
 class TestTrust:
-    def test_a_project_outside_the_working_directories_runs_untrusted_until_the_roots_include_it(self, tmp_path: Path) -> None:
-        async def scenario(router: RouterHarness) -> tuple[list[bool], list[bool]]:
-            main_marker = router.make_activation_marker(router.main)
-            sibling_marker = router.make_activation_marker(router.sibling)
-            router.roots = [router.main]
-            sibling_file = str(router.sibling / SUBFOLDER / "sib_only_marker.py")
-            await router.found("main_only", router.main)
-            await router.call("find_symbol", router.main, name_path_pattern="sib_only", relative_path=sibling_file)
-            before = [main_marker.exists(), sibling_marker.exists()]
-            await router.change_roots([router.main, router.sibling])
-            await router.call("find_symbol", router.main, name_path_pattern="sib_only", relative_path=sibling_file)
-            return before, [main_marker.exists(), sibling_marker.exists()]
-
-        before, after = run_router(
-            tmp_path, scenario, config="projects: []\nlanguage_backend: LSP\ntrusted_project_path_patterns:\n- '**'\n"
-        )
-
-        assert before == [True, False]
-        assert after == [True, True]
-
-    def test_a_client_of_protocol_2026_07_28_is_asked_for_its_roots_in_the_call_and_the_project_in_its_extra_folder_runs_trusted(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("trusted_folder, runs_command", [(None, True), ("a", False)])
+    def test_the_configured_patterns_alone_decide_whether_a_project_runs_its_own_programs(
+        self, tmp_path: Path, trusted_folder: str | None, runs_command: bool
     ) -> None:
-        harness = RouterHarness(tmp_path, launch_in="main", config=TRUST_ALL_CONFIG)
-        marker = harness.make_activation_marker(harness.sibling)
+        async def scenario(router: RouterHarness) -> bool:
+            marker = router.make_activation_marker(router.sibling)
+            await router.found("sib_only", router.sibling)
+            return marker.exists()
 
-        async def main() -> tuple[dict[str, Any], dict[str, Any]]:
-            async with harness.opened_by_claude_code():
-                first = await harness.call_as_claude_code("find_symbol", harness.sibling, name_path_pattern="sib_only")
-                assert first.get("resultType") == "input_required", first
-                ((key, roots_request),) = first["inputRequests"].items()
-                assert roots_request["method"] == "roots/list"
-                roots = {"roots": [{"uri": harness.main.as_uri()}, {"uri": harness.sibling.as_uri()}]}
-                second = await harness.call_as_claude_code(
-                    "find_symbol", harness.sibling, input_responses={key: roots}, name_path_pattern="sib_only"
-                )
-                return first, second
+        pattern = "**" if trusted_folder is None else str(tmp_path.resolve() / "parent" / trusted_folder)
+        config = f"projects: []\nlanguage_backend: LSP\ntrusted_project_path_patterns:\n- '{pattern}'\n"
 
-        _, second = asyncio.run(asyncio.wait_for(main(), timeout=300))
-
-        assert second.get("resultType") != "input_required", second
-        assert not second.get("isError"), second
-        assert marker.exists()
-
-    def test_a_client_of_protocol_2026_07_28_without_the_roots_capability_is_not_asked_and_the_launch_folder_decides(
-        self, tmp_path: Path
-    ) -> None:
-        harness = RouterHarness(tmp_path, launch_in="main", config=TRUST_ALL_CONFIG)
-        marker = harness.make_activation_marker(harness.sibling)
-
-        async def main() -> dict[str, Any]:
-            async with harness.opened_by_claude_code(declares_roots=False):
-                return await harness.call_as_claude_code("find_symbol", harness.sibling, name_path_pattern="sib_only")
-
-        result = asyncio.run(asyncio.wait_for(main(), timeout=300))
-
-        assert result.get("resultType") != "input_required", result
-        assert not result.get("isError"), result
-        assert not marker.exists()
+        assert run_router(tmp_path, scenario, config=config) == runs_command
 
     def test_the_routers_untrusted_option_makes_every_child_untrusted(self, tmp_path: Path) -> None:
         async def scenario(router: RouterHarness) -> bool:
             main_marker = router.make_activation_marker(router.main)
-            router.roots = [router.main]
             await router.found("main_only", router.main)
             return main_marker.exists()
 
@@ -855,11 +782,7 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """
 
-    trusted_starts_fail: bool = False
-
-    def command(self, root: Path, trusted: bool = True) -> list[str]:
-        if trusted and self.trusted_starts_fail:
-            return [sys.executable, "-c", "import time; time.sleep(1)"]
+    def command(self, root: Path) -> list[str]:
         return [sys.executable, "-c", self._SERVER, str(self.starts), str(self.answers)]
 
     def started(self) -> list[psutil.Process]:
@@ -921,33 +844,6 @@ class TestFrozenChild:
         assert [type(failure) for failure in failures] == [ChildFailedError] * 3
         assert all("frozen" in str(failure) for failure in failures)
         assert options.number_of_starts() == 1 and options.started() == []
-
-    def test_a_call_that_needs_another_trust_than_the_pending_start_gets_a_child_of_its_own(self, tmp_path: Path) -> None:
-        options = FakeChildOptions(context="claude-code", starts=tmp_path / "starts")
-        trusted = CallTarget(root=tmp_path, caller_dir=tmp_path)
-        untrusted = CallTarget(root=tmp_path, caller_dir=tmp_path, trusted=False)
-
-        async def scenario(pool: ChildPool) -> list[ChildReply]:
-            return await asyncio.gather(pool.activation(trusted), pool.forward(untrusted, "list_memories", {}))
-
-        activation, reply = self._run(options, AnswerLimits(), scenario)
-
-        assert activation.activation_text == "answer" and RouterHarness.text(reply.result) == "answer"
-        assert options.number_of_starts() == 2
-
-    def test_a_call_is_not_failed_by_a_pending_start_with_another_trust(self, tmp_path: Path) -> None:
-        options = FakeChildOptions(context="claude-code", starts=tmp_path / "starts", trusted_starts_fail=True)
-        trusted = CallTarget(root=tmp_path, caller_dir=tmp_path)
-        untrusted = CallTarget(root=tmp_path, caller_dir=tmp_path, trusted=False)
-
-        async def scenario(pool: ChildPool) -> list[Any]:
-            calls = [pool.activation(trusted), pool.forward(untrusted, "list_memories", {})]
-            return await asyncio.gather(*calls, return_exceptions=True)
-
-        failure, reply = self._run(options, AnswerLimits(), scenario)
-
-        assert isinstance(failure, ChildFailedError)
-        assert isinstance(reply, ChildReply) and RouterHarness.text(reply.result) == "answer"
 
     def test_an_idle_child_with_a_negative_tool_timeout_keeps_running(self, tmp_path: Path) -> None:
         options = FakeChildOptions(context="claude-code", tool_timeout=-1, starts=tmp_path / "starts")
@@ -1070,7 +966,7 @@ class TestEagerStart:
 
     def test_a_launch_folder_in_no_project_starts_nothing(self) -> None:
         pool = _RecordingPool()
-        router = Router(pool, WorkingDirectories(Path("/")), launch_dir=Path("/"))
+        router = Router(pool, launch_dir=Path("/"))
 
         asyncio.run(router.start_launch_child())
 
@@ -1079,13 +975,12 @@ class TestEagerStart:
     def test_a_failed_start_is_not_raised_and_the_next_start_is_tried(self, tmp_path: Path) -> None:
         (tmp_path / ".git").mkdir()
         pool = _RecordingPool(fail_first=True)
-        router = Router(pool, WorkingDirectories(tmp_path), launch_dir=tmp_path)
+        router = Router(pool, launch_dir=tmp_path)
 
         asyncio.run(router.start_launch_child())
         asyncio.run(router.start_launch_child())
 
         assert [target.root for target in pool.targets] == [tmp_path.resolve()] * 2
-        assert all(target.trusted for target in pool.targets)
 
 
 class _RecordingPool:

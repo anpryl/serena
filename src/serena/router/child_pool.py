@@ -50,10 +50,9 @@ class ChildOptions:
 
     _BOOTSTRAP = "from serena.cli import top_level; top_level()"
 
-    def command(self, root: Path, trusted: bool = True) -> list[str]:
+    def command(self, root: Path) -> list[str]:
         """
         :param root: the real path of the project root the child is launched on
-        :param trusted: whether the project may run project-defined programs; if not, the child is launched untrusted
         :return: the command line that starts a child Serena on the root, running on the router's own interpreter
             without the working directory on its module path
         """
@@ -80,7 +79,7 @@ class ChildOptions:
             "--enable-gui-log-window",
             "false",
         ]
-        if self.untrusted or not trusted:
+        if self.untrusted:
             command.append("--untrusted")
         for mode in self.modes:
             command += ["--mode", mode]
@@ -211,14 +210,12 @@ class _ChildProcess:
         self,
         root: Path,
         options: ChildOptions,
-        trusted: bool,
         inspector: ProjectInspector | None,
         last_used: float,
         on_change: Callable[[], None],
         answer_limits: AnswerLimits,
     ):
         self.root = root
-        self.trusted = trusted
         self.last_used = last_used
         self.active_calls = 0
         self.activation_text = ""
@@ -233,7 +230,7 @@ class _ChildProcess:
         self._failure: BaseException | None = None
 
     async def run(self) -> None:
-        argv = self._options.command(self.root, self.trusted)
+        argv = self._options.command(self.root)
         parameters = StdioServerParameters(command=argv[0], args=argv[1:], env=dict(os.environ), cwd=self.root)
         log.info("Starting child Serena for %s", self.root)
         try:
@@ -476,15 +473,12 @@ class ChildPool:
     async def _running_child(self, target: CallTarget) -> _ChildProcess:
         """
         :return: the child for the target, started if necessary and claimed for a call; callers that wait for the same start
-            with the same trust share its outcome
+            share its outcome
         :raises ChildFailedError: if the child cannot be started
         """
         root = target.root
         while not self._closing.is_set():
             child = self._children.get(root)
-            if child is not None and child.is_running and child.trusted != target.trusted:
-                log.info("Restarting the child Serena for %s, as its trust changed to %s", root, target.trusted)
-                child.stop()
             if child is None or child.is_stopped:
                 child = self._start_child(target)
 
@@ -493,16 +487,10 @@ class ChildPool:
             child.active_calls += 1
             try:
                 await child.wait_until_ready()
-            except ChildFailedError:
-                self._release(child)
-                if child.trusted != target.trusted:
-                    # not the start this caller needs, which can succeed
-                    continue
-                raise
             except BaseException:
                 self._release(child)
                 raise
-            if child.is_running and child.trusted == target.trusted:
+            if child.is_running:
                 self._publish()
                 return child
             self._release(child)
@@ -512,9 +500,7 @@ class ChildPool:
         assert self._task_group is not None
         self._children.pop(target.root, None)
         self._make_room_for_another_child()
-        child = _ChildProcess(
-            target.root, self._options, target.trusted, self._inspector, self._clock.now(), self._publish, self._answer_limits
-        )
+        child = _ChildProcess(target.root, self._options, self._inspector, self._clock.now(), self._publish, self._answer_limits)
         self._children[target.root] = child
         self._publish()
         self._task_group.start_soon(child.run)

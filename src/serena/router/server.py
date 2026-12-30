@@ -8,7 +8,6 @@ from pathlib import Path
 
 import anyio
 from mcp.server.mcpserver import MCPServer as FastMCP
-from mcp_types import NotificationParams
 from sensai.util import logging
 
 from serena.mcp import SerenaMCPFactory
@@ -17,7 +16,6 @@ from serena.router.child_pool import ChildOptions, ChildPool
 from serena.router.project_facts import ProjectInspector
 from serena.router.router import Router
 from serena.router.status_file import StatusFile
-from serena.router.working_directories import WorkingDirectories
 from serena.util.logging import MemoryLogHandler
 from serena.util.project_root import find_project_root
 
@@ -60,13 +58,8 @@ class RouterMCPFactory(SerenaMCPFactory):
         assert self.agent is not None
         try:
             launch_dir = Path.cwd()
-            working_directories = WorkingDirectories(launch_dir)
             status_file = StatusFile(Path(os.path.realpath(find_project_root(start=launch_dir) or launch_dir)))
 
-            async def on_roots_changed(*_: object) -> None:
-                working_directories.invalidate()
-
-            mcp_server._lowlevel_server.add_notification_handler("notifications/roots/list_changed", NotificationParams, on_roots_changed)
             # the children get the router's own timeout, as a configuration they read later may name another one
             child_options = dataclasses.replace(self._child_options, tool_timeout=self.agent.serena_config.tool_timeout)
             async with (
@@ -78,7 +71,7 @@ class RouterMCPFactory(SerenaMCPFactory):
                 ) as pool,
                 anyio.create_task_group() as eager_starts,
             ):
-                router = Router(pool, working_directories)
+                router = Router(pool)
                 eager_starts.start_soon(router.start_launch_child)
                 catalog = RouterToolCatalog(
                     self.agent,
