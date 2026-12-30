@@ -10,11 +10,10 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 from bs4 import BeautifulSoup
-from joblib import Parallel, delayed
 from sensai.util.string import ToStringMixin
 
-from serena.util.bounded_regex import BoundedPattern, RegexTimeLimitExceededError
-from serena.util.file_proxy import FileCollection, FileProxy
+from serena.util.bounded_regex import BoundedMatch, BoundedPattern
+from serena.util.file_proxy import FileCollection
 from serena.util.path_renderer import PathRenderer
 from solidlsp.ls_utils import TextCoordinateProvider, TextCoordinates, TextUtils
 
@@ -342,44 +341,30 @@ def search_files(
     file_collection = file_collection.filter_glob(paths_include_glob=paths_include_glob, paths_exclude_glob=paths_exclude_glob)
     log.info(f"Processing {len(file_collection)} files.")
 
-    def process_single_file(file_proxy: FileProxy) -> dict[str, Any]:
-        """Process a single file - this function will be parallelized."""
+    # search one file after another, as an expression that exceeds the time limit is to be reported at once.
+    # Only a file that cannot be read is skipped; a failure to match is a defect in the request, which must not
+    # read like "the pattern occurs nowhere"
+    matches: list[MatchedConsecutiveLines] = []
+    skipped_file_error_tuples: list[tuple[str, str]] = []
+    for file_proxy in file_collection:
         relative_path = file_proxy.get_relative_path()
         try:
             file_content = file_proxy.get_contents()
-            search_results = search_text(
-                pattern,
-                content=file_content,
-                source_file_path=relative_path,
-                context_lines_before=context_lines_before,
-                context_lines_after=context_lines_after,
-                multiline=multiline,
-            )
-            if len(search_results) > 0:
-                log.debug(f"Found {len(search_results)} matches in {relative_path}")
-            return {"path": relative_path, "results": search_results, "error": None}
-        except RegexTimeLimitExceededError:
-            # a defect in the request, which must not read like "the pattern occurs nowhere"
-            raise
         except Exception as e:
-            log.debug(f"Error processing {relative_path}: {e}")
-            return {"path": relative_path, "results": [], "error": str(e)}
-
-    # Execute in parallel using joblib
-    results = Parallel(
-        n_jobs=-1,
-        backend="threading",
-    )(delayed(process_single_file)(file_proxy) for file_proxy in file_collection)
-
-    # Collect results and errors
-    matches = []
-    skipped_file_error_tuples = []
-
-    for result in results:
-        if result["error"]:
-            skipped_file_error_tuples.append((result["path"], result["error"]))
-        else:
-            matches.extend(result["results"])
+            log.debug(f"Error reading {relative_path}: {e}")
+            skipped_file_error_tuples.append((relative_path, str(e)))
+            continue
+        search_results = search_text(
+            pattern,
+            content=file_content,
+            source_file_path=relative_path,
+            context_lines_before=context_lines_before,
+            context_lines_after=context_lines_after,
+            multiline=multiline,
+        )
+        if len(search_results) > 0:
+            log.debug(f"Found {len(search_results)} matches in {relative_path}")
+        matches.extend(search_results)
 
     if skipped_file_error_tuples:
         log.debug(f"Failed to read {len(skipped_file_error_tuples)} files: {skipped_file_error_tuples}")
@@ -426,11 +411,10 @@ class ContentReplacer:
         self.regex_multiline = regex_multiline
 
     @staticmethod
-    def _create_replacement_function(pattern: BoundedPattern, repl_template: str, expand_backrefs: bool) -> Callable[[re.Match], str]:
+    def _create_replacement_function(repl_template: str, expand_backrefs: bool) -> Callable[[BoundedMatch], str]:
         """
         Creates a replacement function that validates for ambiguity and handles backreferences.
 
-        :param pattern: The pattern being used for matching
         :param repl_template: The replacement template; in regex mode, it may contain $!1, $!2, etc. for
             backreferences; in literal mode, it is used verbatim
         :param expand_backrefs: Whether $!N backreferences are expanded in the template; false in literal mode,
@@ -438,7 +422,7 @@ class ContentReplacer:
         :return: A function suitable for use with :meth:`BoundedPattern.subn`
         """
 
-        def validate_and_replace(match: re.Match) -> str:
+        def validate_and_replace(match: BoundedMatch) -> str:
             # For multi-line match, check if the same pattern matches again within the already-matched text,
             # rendering the match ambiguous. Typical pattern in the code:
             #    <start><other-stuff><start><stuff><end>
@@ -446,7 +430,7 @@ class ContentReplacer:
             #    <start>.*?<end>
             # this will match the entire span above, while only the suffix may have been intended.
             # (See test case for a practical example.)
-            if pattern.matches_again_within(match):
+            if match.contains_further_match:
                 raise ValueError(
                     "Match is ambiguous: the search pattern matches multiple overlapping occurrences. "
                     "Please revise the search pattern to be more specific to avoid ambiguity, "
@@ -489,18 +473,14 @@ class ContentReplacer:
             to refer to matched groups in the search expression; in literal mode, it is used verbatim
         :return: the updated content after performing the replacement
         """
-        if self.mode == "literal":
-            regex = re.escape(needle)
-        elif self.mode == "regex":
-            regex = needle
-        else:
+        if self.mode not in ("literal", "regex"):
             raise ValueError(f"Invalid mode: '{self.mode}', expected 'literal' or 'regex'.")
 
         regex_flags = (re.MULTILINE | re.DOTALL) if self.regex_multiline else 0
 
         # create replacement function with ambiguity validation and, in regex mode, backreference handling
-        pattern = BoundedPattern(regex, regex_flags)
-        repl_fn = self._create_replacement_function(pattern, repl, expand_backrefs=self.mode == "regex")
+        pattern = BoundedPattern(needle, regex_flags, is_literal=self.mode == "literal")
+        repl_fn = self._create_replacement_function(repl, expand_backrefs=self.mode == "regex")
 
         # perform replacement
         updated_content, n = pattern.subn(repl_fn, content)
@@ -561,7 +541,7 @@ class MultiFileContentReplacer:
         self._flags = (re.MULTILINE | re.DOTALL) if regex_multiline else 0
 
     def _compile(self, needle: str) -> BoundedPattern:
-        return BoundedPattern(re.escape(needle) if self.mode == "literal" else needle, flags=self._flags)
+        return BoundedPattern(needle, flags=self._flags, is_literal=self.mode == "literal")
 
     @classmethod
     def _digest(cls, text: str) -> str:
@@ -573,7 +553,7 @@ class MultiFileContentReplacer:
         return f"{relative_path}:{index_in_file}@{cls._digest(f'{content_digest}:{start}:{end}')}"
 
     @staticmethod
-    def _expand_backreferences(match: re.Match, repl_template: str) -> str:
+    def _expand_backreferences(match: BoundedMatch, repl_template: str) -> str:
         """Expands $!1, $!2, ... in the replacement template (same syntax as :class:`ContentReplacer`)."""
 
         def expand(m: re.Match) -> str:
@@ -600,12 +580,12 @@ class MultiFileContentReplacer:
         for relative_path, content in files:
             content_digest = self._digest(content)
             for index_in_file, match in enumerate(pattern.finditer(content)):
-                matched_text = match.group(0)
+                matched_text = match.text
                 replacement = self._expand_backreferences(match, repl) if self.mode == "regex" else repl
                 # same over-match heuristic as ContentReplacer: for a multi-line match, the pattern
                 # matching again within the matched text indicates the match may have swallowed
                 # more than intended
-                is_ambiguous = pattern.matches_again_within(match)
+                is_ambiguous = match.contains_further_match
 
                 # the match end is exclusive, so a match that consumes a line break ends on the
                 # line before the one `match.end()` points at; `search_text` applies the same rule

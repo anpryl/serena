@@ -24,6 +24,7 @@ def _create_managed_installation(resources_dir: Path, install_dirname: str = "ts
     tsdk_path = resources_dir / install_dirname / "node_modules" / "typescript" / "lib"
     tsdk_path.mkdir(parents=True)
     (tsdk_path / "tsserver.js").write_text("", encoding="utf-8")
+    (tsdk_path.parent / "package.json").write_text('{"version": "5.9.3"}', encoding="utf-8")
     return tsdk_path
 
 
@@ -57,6 +58,28 @@ def test_untrusted_project_pins_configured_installation(tmp_path: Path) -> None:
     initialization_options = server._create_base_initialize_params()["initializationOptions"]
 
     assert initialization_options["tsserver"] == {"path": str(tsdk_path)}
+
+
+@pytest.mark.parametrize("defect", ["relative", "no-tsserver", "no-version", "missing"])
+def test_untrusted_project_with_unusable_configured_installation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    """The server ignores an unusable installation and would then load the project's own tsserver."""
+    tsdk_path = _create_managed_installation(tmp_path, install_dirname="elsewhere")
+    monkeypatch.chdir(tmp_path)
+    configured_path = str(tsdk_path)
+    if defect == "relative":
+        configured_path = str(tsdk_path.relative_to(tmp_path))
+    elif defect == "no-tsserver":
+        (tsdk_path / "tsserver.js").unlink()
+    elif defect == "no-version":
+        (tsdk_path.parent / "package.json").write_text("{}", encoding="utf-8")
+    else:
+        configured_path += "-missing"
+    server = _create_server(tmp_path, is_project_trusted=False, custom_settings={"tsdk_path": configured_path})
+
+    with pytest.raises(SolidLSPException, match="Cannot pin tsserver"):
+        server._create_base_initialize_params()
 
 
 def test_untrusted_project_without_managed_installation_fails(tmp_path: Path) -> None:

@@ -1,4 +1,5 @@
 import re
+import time
 from collections.abc import Callable
 
 import pytest
@@ -25,6 +26,7 @@ class OverMatchCases:
     AMBIGUOUS = [
         pytest.param(r"start.*?end", "start A\nstart B\nend\n", id="second-start"),
         pytest.param(r"[ \t]+start.*?end", "\t\tstart A\n\tstart B\nend\n", id="second-indented-start"),
+        pytest.param(r"\nstart.*?end|start[^\n]*", "\nstart A\nend\n", id="shorter-match-with-less-content"),
     ]
 
 
@@ -49,7 +51,7 @@ class TestBoundedRegexMatching:
 
     @pytest.fixture(autouse=True)
     def _short_time_limit(self, monkeypatch: pytest.MonkeyPatch):
-        monkeypatch.setattr(BoundedPattern, "TIME_LIMIT_SECONDS", 0.3)
+        monkeypatch.setattr(BoundedPattern, "TIME_LIMIT_SECONDS", 1.0)
 
     @pytest.mark.parametrize(
         "apply",
@@ -75,11 +77,27 @@ class TestBoundedRegexMatching:
             (r"[]{e}]{2}", "]e{1} }]", "X{1} X"),
             (r"\N{DIGIT ONE}{2}", "1 11", "1 X"),
             (r"ab{2,3}", "ab abbb", "ab X"),
+            (r"(?i:const |let )?[^A-Z =]+ = 1", "a = 1\nconst b = 1", "X\nX"),
+            (r"\w+", "foo\u0301 m\u00b2", "X\u0301 X"),
+            (r"x*", "axb", "XaXXbX"),
+            (r"(?#[)b{e}[c]", "ab{e}c", "aX"),
         ],
     )
-    def test_braces_and_brackets_mean_what_they_mean_in_re(self, needle: str, content: str, expected: str):
+    def test_expression_means_what_it_means_in_re(self, needle: str, content: str, expected: str):
         assert re.sub(needle, "X", content) == expected
         assert ContentReplacer("regex", allow_multiple_occurrences=True).replace(content, needle, "X") == expected
+
+    def test_matching_works_after_an_aborted_expression(self):
+        with pytest.raises(ValueError, match="time limit"):
+            search_text(self.RUNAWAY, content=self.CONTENT)
+        assert len(search_text(r"^func", content=self.CONTENT)) == 1
+
+    def test_runaway_expression_is_reported_once_for_many_files(self):
+        started = time.monotonic()
+        files = MockFileCollection([f"{i}.go" for i in range(50)], mock_reader=lambda _: self.CONTENT)
+        with pytest.raises(ValueError, match="time limit"):
+            search_files(files, pattern=self.RUNAWAY)
+        assert time.monotonic() - started < 20
 
 
 class TestSearchText:

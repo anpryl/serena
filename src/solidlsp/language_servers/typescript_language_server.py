@@ -3,6 +3,7 @@ Provides TypeScript specific instantiation of the LanguageServer class. Contains
 """
 # SPDX-License-Identifier: MIT
 
+import json
 import logging
 import os
 import re
@@ -396,6 +397,21 @@ class TypeScriptLanguageServer(SolidLanguageServer):
         )
         return os.path.join(install_dir, "node_modules", "typescript", "lib")
 
+    @staticmethod
+    def _is_typescript_lib_directory(path: str) -> bool:
+        """
+        :return: whether typescript-language-server accepts the path as a TypeScript installation, i.e. does not fall back to
+            the workspace's own. It takes the version from the ``package.json`` next to the ``lib`` directory, and resolves a
+            relative path against the workspace.
+        """
+        if not os.path.isabs(path) or not os.path.isfile(os.path.join(path, "tsserver.js")):
+            return False
+        try:
+            with open(os.path.join(os.path.dirname(os.path.normpath(path)), "package.json"), encoding="utf-8") as f:
+                return bool(json.load(f).get("version"))
+        except (OSError, ValueError, AttributeError):
+            return False
+
     def _create_tsserver_initialization_options(self) -> dict[str, Any]:
         """
         Creates the ``tsserver`` entry of the initialization options, which pins the TypeScript version that
@@ -407,16 +423,16 @@ class TypeScriptLanguageServer(SolidLanguageServer):
         therefore be left unpinned.
 
         :return: the options to be added to ``initializationOptions`` (empty for a trusted project)
-        :raises SolidLSPException: if the project is untrusted and no managed TypeScript installation exists,
-            which is the case if the launch command is user-provided (``ls_path``/``ls_base_cmd``)
+        :raises SolidLSPException: if the project is untrusted and there is no usable installation to pin, which is the
+            case if the launch command is user-provided (``ls_path``/``ls_base_cmd``) without a valid ``tsdk_path``
         """
         if self.config.is_project_trusted:
             return {}
         tsdk_path = self._get_pinned_tsdk_path()
-        if not os.path.isdir(tsdk_path):
+        if not self._is_typescript_lib_directory(tsdk_path):
             raise SolidLSPException(
                 f"Cannot pin tsserver for untrusted project {self.repository_root_path}: no TypeScript "
-                f"installation at {tsdk_path}. Refusing to continue without the pin, because the project's "
+                f"installation with a tsserver.js at the absolute path {tsdk_path}. Refusing to continue without the pin, because the project's "
                 f"own node_modules/typescript would be executed instead. Either mark the project as trusted, "
                 f"set 'tsdk_path' for typescript to the lib directory of a TypeScript installation, "
                 f"or drop the 'ls_path'/'ls_base_cmd' setting for typescript so that the TypeScript "
