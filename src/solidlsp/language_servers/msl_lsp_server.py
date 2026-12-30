@@ -48,9 +48,14 @@ CTCP_PATTERN = re.compile(
 )
 
 
+def _utf16_len(text: str) -> int:
+    """The length of the text in UTF-16 code units, in which LSP counts columns."""
+    return len(text.encode("utf-16-le")) // 2
+
+
 def _get_line_col(text: str, pos: int) -> tuple[int, int]:
     lines = text[:pos].split("\n")
-    return len(lines) - 1, len(lines[-1]) if lines else 0
+    return len(lines) - 1, _utf16_len(lines[-1]) if lines else 0
 
 
 def _find_block_end(text: str, start: int) -> int:
@@ -90,7 +95,7 @@ def _make_symbol(
         name=name,
         kind=kind,
         range=lsp.Range(lsp.Position(sl, 0), lsp.Position(el, ec + 1)),
-        selection_range=lsp.Range(lsp.Position(sl, sc), lsp.Position(sl, sc + len(match_text))),
+        selection_range=lsp.Range(lsp.Position(sl, sc), lsp.Position(sl, sc + _utf16_len(match_text))),
         detail=detail,
     )
 
@@ -256,8 +261,8 @@ def _find_symbol_at_position(text: str, line: int, character: int) -> str | None
             return f"ctcp {m.group(1)}:{m.group(2)}"
 
     # Fall back: extract word at position (for alias call sites)
-    if character < len(line_text):
-        pos = character
+    pos = len(line_text.encode("utf-16-le")[: 2 * character].decode("utf-16-le", errors="ignore"))
+    if pos < len(line_text):
         # Skip leading $ if cursor is on it (e.g., $format.coins)
         if pos < len(line_text) and line_text[pos] == "$":
             pos += 1
@@ -377,7 +382,7 @@ def references(params: lsp.ReferenceParams) -> list[lsp.Location]:
                             uri=uri,
                             range=lsp.Range(
                                 lsp.Position(ref_line, ref_col),
-                                lsp.Position(ref_line, ref_col + len(m.group(0))),
+                                lsp.Position(ref_line, ref_col + _utf16_len(m.group(0))),
                             ),
                         )
                     )

@@ -322,7 +322,7 @@ class SymbolBody(ToStringMixin):
                 # the last valid index, at column 0). That is well-defined: it means
                 # "through EOF", so treat it as ending at the end of the actual last line.
                 end_line = len(self._lines) - 1
-                end_col = len(self._lines[end_line])
+                end_col = TextUtils.codepoint_offset_to_utf16_offset(self._lines[end_line], len(self._lines[end_line]))
             else:
                 # Any other out-of-range end position (further past EOF, or exactly one
                 # line past EOF but not at column 0) is not the well-defined convention
@@ -335,16 +335,19 @@ class SymbolBody(ToStringMixin):
                 )
 
         # extract relevant lines
-        symbol_body = "\n".join(self._lines[self._start_line : end_line + 1])
+        lines = self._lines[self._start_line : end_line + 1]
+        if not lines:
+            return ""
+        symbol_body = "\n".join(lines)
 
         # remove leading content from the first line
-        symbol_body = symbol_body[self._start_col :]
+        symbol_body = symbol_body[TextUtils.utf16_offset_to_codepoint_offset(lines[0], self._start_col) :]
 
         # remove trailing content from the last line
         last_line = self._lines[end_line]
-        trailing_length = len(last_line) - end_col
+        trailing_length = len(last_line) - TextUtils.utf16_offset_to_codepoint_offset(last_line, end_col)
         if trailing_length > 0:
-            symbol_body = symbol_body[: -(len(last_line) - end_col)]
+            symbol_body = symbol_body[:-trailing_length]
 
         return symbol_body
 
@@ -420,7 +423,7 @@ class SolidLanguageServer(ABC):
     the LS-specific version should be incremented instead.
     """
     RAW_DOCUMENT_SYMBOL_CACHE_FILENAME = "raw_document_symbols.pkl"
-    DOCUMENT_SYMBOL_CACHE_VERSION = 5
+    DOCUMENT_SYMBOL_CACHE_VERSION = 6
     """
     defines the version of the high-level document symbol format.
     This should be incremented whenever there is a change in the way document symbols are stored.
@@ -1569,7 +1572,7 @@ class SolidLanguageServer(ABC):
 
         :param relative_file_path: The relative path of the file to open.
         :param line: The line number at which text should be inserted.
-        :param column: The column number at which text should be inserted.
+        :param column: The column number at which text should be inserted, in UTF-16 code units as defined by LSP.
         :param text_to_be_inserted: The text to insert.
         """
         if not self.server_started:
@@ -1582,9 +1585,12 @@ class SolidLanguageServer(ABC):
         assert uri in self.open_file_buffers
 
         file_buffer = self.open_file_buffers[uri]
-        new_contents, new_l, new_c = TextUtils.insert_text_at_position(file_buffer.contents, line, column, text_to_be_inserted)
+        contents = file_buffer.contents
+        col = TextUtils.utf16_offset_to_codepoint_offset(TextUtils.get_line(contents, line), column)
+        new_contents, new_l, new_c = TextUtils.insert_text_at_position(contents, line, col, text_to_be_inserted)
         file_buffer.apply_edit(new_contents)
-        return ls_types.Position(line=new_l, character=new_c)
+        new_column = TextUtils.codepoint_offset_to_utf16_offset(TextUtils.get_line(new_contents, new_l), new_c)
+        return ls_types.Position(line=new_l, character=new_column)
 
     def delete_text_between_positions(
         self,
@@ -1605,9 +1611,10 @@ class SolidLanguageServer(ABC):
         assert uri in self.open_file_buffers
 
         file_buffer = self.open_file_buffers[uri]
-        new_contents, deleted_text = TextUtils.delete_text_between_positions(
-            file_buffer.contents, start_line=start["line"], start_col=start["character"], end_line=end["line"], end_col=end["character"]
-        )
+        contents = file_buffer.contents
+        start_col = TextUtils.utf16_offset_to_codepoint_offset(TextUtils.get_line(contents, start["line"]), start["character"])
+        end_col = TextUtils.utf16_offset_to_codepoint_offset(TextUtils.get_line(contents, end["line"]), end["character"])
+        new_contents, deleted_text = TextUtils.delete_text_between_positions(contents, start["line"], start_col, end["line"], end_col)
         file_buffer.apply_edit(new_contents)
         return deleted_text
 
@@ -3364,7 +3371,8 @@ class SolidLanguageServer(ABC):
         """
         with self.open_file(relative_path):
             # Sort edits by position (latest first) to avoid position shifts
-            sorted_edits = sorted(edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]), reverse=True)
+            # (of edits with the same start, such as an insertion before a replacement, the later one first)
+            sorted_edits = sorted(edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]))[::-1]
 
             for edit in sorted_edits:
                 start_pos = ls_types.Position(line=edit["range"]["start"]["line"], character=edit["range"]["start"]["character"])

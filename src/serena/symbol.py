@@ -80,7 +80,7 @@ class PositionInFile:
     """
     col: int
     """
-    the 0-based column
+    the 0-based column. In a position that comes from a language server or is passed to one, it counts UTF-16 code units.
     """
 
     def to_lsp_position(self) -> Position:

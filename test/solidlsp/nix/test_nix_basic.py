@@ -281,16 +281,12 @@ class TestNixLanguageServer:
         lines = read_repo_file(language_server, rel_path).split("\n")
 
         def range_text(symbol_range: dict) -> str:
+            # (cut from the text's UTF-16 form, in whose units a language server counts columns)
             start, end = symbol_range["start"], symbol_range["end"]
-            if start["line"] == end["line"]:
-                return lines[start["line"]][start["character"] : end["character"]]
-            return "\n".join(
-                [
-                    lines[start["line"]][start["character"] :],
-                    *lines[start["line"] + 1 : end["line"]],
-                    lines[end["line"]][: end["character"]],
-                ]
-            )
+            covered = [line.encode("utf-16-le") for line in lines[start["line"] : end["line"] + 1]]
+            covered[-1] = covered[-1][: 2 * end["character"]]
+            covered[0] = covered[0][2 * start["character"] :]
+            return "\n".join(line.decode("utf-16-le") for line in covered)
 
         all_symbols, _ = language_server.request_document_symbols(rel_path).get_all_symbols_and_roots()
         mismatched = [s["name"] for s in all_symbols if s["body"].get_text() != range_text(s["location"]["range"])]

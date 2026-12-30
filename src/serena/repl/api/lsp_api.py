@@ -36,6 +36,7 @@ from serena.tools import (
 from serena.util.path_renderer import PathRenderer
 from serena.util.text_utils import TextOutputUtils, find_text_coordinates
 from solidlsp import SolidLanguageServer
+from solidlsp.ls_utils import TextUtils
 from solidlsp.lsp_protocol_handler.lsp_types import SymbolKind
 
 from ..facade import SUCCESS_RESULT, FacadeApi, ReferencedType, facade_method
@@ -724,8 +725,12 @@ class LspApi(FacadeApi):
             coords.line += body_line_numbers[0]
 
         # retrieve declaration
+        line_text = TextUtils.get_line(editor.read_file(relative_path), coords.line)
         defining_symbol = symbol_retriever.find_declaration(
-            relative_file_path=relative_path, line=coords.line, column=coords.col, include_body=include_body
+            relative_file_path=relative_path,
+            line=coords.line,
+            column=TextUtils.codepoint_offset_to_utf16_offset(line_text, coords.col),
+            include_body=include_body,
         )
         if defining_symbol is None:
             raise ValueError(
