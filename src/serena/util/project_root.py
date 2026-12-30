@@ -45,7 +45,8 @@ def find_project_root(root: str | Path | None = None, start: str | Path | None =
     # ancestor's .serena/project.yml.
     # (taken from the environment, as `tempfile.gettempdir` writes a file and can settle for the working directory)
     temporary_folders = [os.environ[name] for name in ("TMPDIR", "TEMP", "TMP") if os.environ.get(name)]
-    shared_folders = {Path(folder).resolve() for folder in (os.path.expanduser("~"), "/tmp", "/var/tmp", *temporary_folders)}
+    candidates = (os.path.expanduser("~"), "/tmp", "/var/tmp", *temporary_folders)
+    shared_folders = {Path(os.path.realpath(folder)) for folder in candidates if os.path.isabs(folder)}
     for directory in ancestors():
         if directory in shared_folders:
             continue

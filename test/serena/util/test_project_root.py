@@ -30,3 +30,14 @@ def test_a_project_is_found_without_a_home_folder_or_a_writable_temporary_folder
     monkeypatch.setattr("tempfile.tempdir", None)
 
     assert find_project_root(start=project) == str(project)
+
+
+def test_an_unusable_temporary_or_home_folder_does_not_hide_a_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _make_project(tmp_path.resolve() / "~")
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    monkeypatch.setenv("TEMP", str(loop))
+    monkeypatch.setattr("os.path.expanduser", lambda path: path)
+    monkeypatch.chdir(tmp_path)
+
+    assert find_project_root(start=project) == str(project)
