@@ -534,13 +534,8 @@ def test_nix_binding_body_written_back_unchanged():
 @pytest.mark.nix
 @pytest.mark.skipif(not language_server_tests_enabled(LanguageServerId.NIX), reason="Nix tests are disabled (nixd not available)")
 def test_nix_binding_after_an_astral_character_written_back_unchanged():
-    """
-    Serena applies a column as a string index, so the semicolon a binding owns is found the same way: converted
-    from UTF-16 alone, a write-back after an astral character also deleted the character after the semicolon.
-    """
-    # not `inline/y`: a symbol that starts after an astral character on its line is shifted by Serena's column
-    # handling for every language, whatever its semicolon
-    name_paths = ["astral", "next", "inline", "inline/x", "last", "last/z"]
+    """nixd counts such a character as two columns, so the range of what follows it on its line has to be converted."""
+    name_paths = ["astral", "next", "inline", "inline/x", "inline/y", "last", "last/z", "family", "afterFamily", "emojiPath"]
     NixBindingEditTest("astral.nix", [(name, None) for name in name_paths], replacements=[]).run_test(None)
 
 
@@ -645,24 +640,6 @@ def test_nix_edit_that_would_break_an_attribute_path_is_refused(edit: Callable[[
 )
 def test_nix_part_of_a_binding_is_not_edited_alone(edit: Callable[[CodeEditor], None], reason: str):
     NixRefusedEditTest("bindings.nix", edit, reason).run_test(None)
-
-
-@pytest.mark.nix
-@pytest.mark.skipif(not language_server_tests_enabled(LanguageServerId.NIX), reason="Nix tests are disabled (nixd not available)")
-@pytest.mark.parametrize(
-    "edit",
-    [
-        # four characters outside the Basic Multilingual Plane before its end: the editor's range took `afterFamily`'s
-        # binding too
-        lambda editor: editor.replace_body("family", "astral.nix", 'family = "x";'),
-        lambda editor: editor.delete_symbol("afterFamily", "astral.nix"),
-        lambda editor: editor.replace_body("inline/y", "astral.nix", "y = 3;"),
-        # a segment's range ends where its binding's does, past the same characters
-        lambda editor: editor.replace_body("emojiPath", "astral.nix", 'emojiPath.key = "x";'),
-    ],
-)
-def test_nix_symbol_after_an_astral_character_is_not_edited_whole(edit: Callable[[CodeEditor], None]):
-    NixRefusedEditTest("astral.nix", edit, "outside the Basic Multilingual Plane").run_test(None)
 
 
 class NixInsertTest(EditingTest):

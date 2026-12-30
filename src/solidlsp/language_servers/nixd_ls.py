@@ -293,32 +293,13 @@ class NixLanguageServer(SolidLanguageServer):
         return definitions
 
     @classmethod
-    def _is_nix_range_shifted(cls, symbol: ls_types.UnifiedSymbolInformation, edited: ls_types.Range, lines: list[str]) -> bool:
-        """
-        Whether Serena's editor, which takes columns as string indices, would edit other text than the symbol's: LSP
-        counts UTF-16 units, two for a character outside the Basic Multilingual Plane. One such character before a
-        binding's end still lands on its `;`, which the range then does not take; more, or one before its start, do not.
-        """
-        start, end = symbol["range"]["start"], symbol["range"]["end"]
-        if end["line"] >= len(lines):
-            return False
-        start_line, end_line = lines[start["line"]], lines[end["line"]]
-        if start_line.isascii() and end_line.isascii():
-            return False
-        true_start = _utf16_column_to_index(start_line, start["character"])
-        true_end = _utf16_column_to_index(end_line, end["character"])
-        if cls._is_nix_binding(symbol, lines) and end_line[true_end : true_end + 1] == ";":
-            true_end += 1
-        return (edited["start"]["character"], edited["end"]["character"]) != (true_start, true_end)
-
-    @classmethod
     def _join_attrpath_segments(
         cls,
         symbol: ls_types.UnifiedSymbolInformation,
         body_factory: SymbolBodyFactory,
         lines: list[str],
         path_start: ls_types.UnifiedSymbolInformation | None = None,
-    ) -> tuple[tuple[int, int], bool]:
+    ) -> tuple[int, int]:
         """
         Gives each segment of a dotted key the statement it begins, and refuses the edits that would break the file.
 
@@ -333,10 +314,8 @@ class NixLanguageServer(SolidLanguageServer):
         `x: x` of `f = x: x;` leaves `f = ;`, and inserting after `a = 1;` in `a = 1; b = {` lands inside `b`.
 
         :param path_start: the first segment of the attribute path that the symbol continues, if it continues one
-        :return: the end of the last statement defining the symbol, as (line, character), and whether the editor's
-            columns are shifted from the symbol's text
+        :return: the end of the last statement defining the symbol, as (line, character)
         """
-        shifted = symbol.pop("_nix_shifted", False)
         children = symbol.get("children") or []
         symbol_range = symbol["range"]
         end = (symbol_range["end"]["line"], symbol_range["end"]["character"])
@@ -344,12 +323,11 @@ class NixLanguageServer(SolidLanguageServer):
         name_only = symbol_range == symbol.get("selectionRange")
         # nixd also lists the attributes of `inherit ({ x = 1; }) x;`'s set below the name, before it
         is_segment = bool(children) and name_only and all(starts_after)
-        child_results = [
+        child_ends = [
             # a child after a binding's range is in a later statement continuing it, as `a` is in `x = { }; x.a = 1;`
             cls._join_attrpath_segments(child, body_factory, lines, (path_start or symbol) if after else None)
             for child, after in zip(children, starts_after, strict=True)
         ]
-        child_ends = [child_end for child_end, _ in child_results]
         if is_segment:
             pieced = len(children) > 1 or child_ends[0] > (children[0]["range"]["end"]["line"], children[0]["range"]["end"]["character"])
             if not pieced:
@@ -359,7 +337,6 @@ class NixLanguageServer(SolidLanguageServer):
                 symbol.pop("body", None)  # the factory would return the name's body
                 symbol["body"] = body_factory.create_symbol_body(symbol)
                 end = child_ends[0]
-                shifted = shifted or child_results[0][1]
         else:
             pieced = any(child_end > end for child_end in child_ends)
 
@@ -373,11 +350,6 @@ class NixLanguageServer(SolidLanguageServer):
             refusals["replace_body"] = refusals["delete"] = (
                 f"`{name}` is defined by more than one statement (as `x` is in `x.a = 1; x.b = 2;`), so it has no single "
                 "body to replace or delete. Edit the attributes below it one by one, or the text with replace_content."
-            )
-        if shifted:
-            refusals["replace_body"] = refusals["delete"] = (
-                f"`{name}` follows a character outside the Basic Multilingual Plane (such as an emoji) on its line, where "
-                "Serena's columns differ from the language server's, so it would edit other text. Use replace_content."
             )
         if path_start is not None:
             refusals.setdefault(
@@ -423,11 +395,11 @@ class NixLanguageServer(SolidLanguageServer):
             )
         if refusals:
             symbol["edit_refusals"] = refusals
-        return max([end, *child_ends]), shifted
+        return max([end, *child_ends])
 
     @override
     def _document_symbols_cache_fingerprint(self) -> Hashable | None:
-        build_document_symbols_version = 7
+        build_document_symbols_version = 8
         return build_document_symbols_version
 
     @override
@@ -448,7 +420,6 @@ class NixLanguageServer(SolidLanguageServer):
         def extend_symbol_and_children(symbol: ls_types.UnifiedSymbolInformation) -> ls_types.UnifiedSymbolInformation:
             # Extend this symbol's range
             extended = self._extend_nix_symbol_range_to_include_semicolon(symbol, lines)
-            extended["_nix_shifted"] = self._is_nix_range_shifted(symbol, extended["range"], lines)
             # every body from one factory, so that the document keeps a single copy of its lines
             extended.pop("body", None)
             extended["body"] = body_factory.create_symbol_body(extended)
