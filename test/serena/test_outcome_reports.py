@@ -115,6 +115,40 @@ def test_rename_in_js_without_config_reports_declaration_only(renaming_agent: Se
 
 
 @pytest.mark.go
+@pytest.mark.parametrize(
+    "renaming_agent",
+    [(LanguageServerId.GO, {"renamable/f.go": "package renamable\n\nfunc F() int { return 1 }\n\nfunc G() int { return F() }\n"})],
+    indirect=True,
+)
+def test_rename_within_one_file_reports_no_uses_left(renaming_agent: SerenaAgent) -> None:
+    result = renaming_agent.get_tool(RenameSymbolTool).apply("F", "renamable/f.go", "Five")
+    assert "2 changes applied in: renamable/f.go" in result
+    assert "Warning" not in result
+
+
+@pytest.mark.python
+@pytest.mark.parametrize("n_uses_in_edit, expects_warning", [(1, False), (0, True)], ids=["use renamed", "use left"])
+@pytest.mark.parametrize(
+    "renaming_agent", [(LanguageServerId.PYTHON, {"test_repo/renamable.py": "def f(): return 1\nx = f()\n"})], indirect=True
+)
+def test_rename_with_a_single_edit_warns_only_about_uses_with_the_old_name(
+    renaming_agent: SerenaAgent, monkeypatch: pytest.MonkeyPatch, n_uses_in_edit: int, expects_warning: bool
+) -> None:
+    path = "test_repo/renamable.py"
+    uri = (Path(renaming_agent.get_active_project_or_raise().project_root) / path).as_uri()
+    language_server = renaming_agent.get_language_server_manager_or_raise().get_language_server(path)
+    edit = {
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1 + n_uses_in_edit, "character": 0}},
+        "newText": "def g(): return 1\n" + "x = g()\n" * n_uses_in_edit,
+    }
+    monkeypatch.setattr(language_server, "request_rename_symbol_edit", lambda **_: {"changes": {uri: [edit]}})
+
+    result = renaming_agent.get_tool(RenameSymbolTool).apply("f", path, "g")
+
+    assert ("Warning" in result) == expects_warning
+
+
+@pytest.mark.go
 @pytest.mark.parametrize("renaming_agent", [(LanguageServerId.GO, {})], indirect=True)
 def test_find_symbol_hints_at_top_level_go_methods(renaming_agent: SerenaAgent) -> None:
     find_symbol = renaming_agent.get_tool(FindSymbolTool)

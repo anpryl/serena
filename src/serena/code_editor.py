@@ -448,6 +448,13 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             :return: the files this operation changes, relative to the project root
             """
 
+        @property
+        def num_changes(self) -> int:
+            """
+            :return: the number of changes the operation makes
+            """
+            return 1
+
     class EditOperationFileTextEdits(EditOperation):
         def __init__(self, code_editor: "LanguageServerCodeEditor", file_uri: str, text_edits: list[ls_types.TextEdit]):
             self._code_editor = code_editor
@@ -457,6 +464,10 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
         @property
         def changed_relative_paths(self) -> list[str]:
             return [self._relative_path]
+
+        @property
+        def num_changes(self) -> int:
+            return len(self._text_edits)
 
         def apply(self) -> None:
             with self._code_editor.edited_file_context(self._relative_path) as edited_file:
@@ -538,7 +549,7 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
                 f"The symbol might not support renaming."
             )
         operations = self._apply_workspace_edit(rename_result)
-        num_changes = len(operations)
+        num_changes = sum(operation.num_changes for operation in operations)
 
         if num_changes == 0:
             raise ValueError(
@@ -558,21 +569,24 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
 
     def _count_other_uses(self, lang_server: SolidLanguageServer, relative_path: str, symbol: LanguageServerSymbol) -> int:
         """
-        :return: the number of references to the symbol outside its declaration that the language server reports; if
-            it reports none, the number of other source files of the same type in which the symbol's name occurs as a
-            word (a server that does not know the project's other files reports no references)
+        :return: the number of references to the symbol outside its declaration that the language server reports on lines
+            that hold the symbol's (former) name; if it reports no references at all, the number of other source files of the
+            same type in which the name occurs as a word (a server that does not know the project's other files reports none)
         """
         line, column = symbol.location.line, symbol.location.column
         assert line is not None and column is not None
-        count = 0
-        for location in lang_server.request_references(relative_path, line, column) or []:
-            start = location["range"]["start"]
-            if location.get("relativePath") == relative_path and (start["line"], start["character"]) == (line, column):
-                continue
-            count += 1
-        if count > 0:
-            return count
         word = re.compile(rf"\b{re.escape(symbol.name)}\b")
+        n_references, n_not_renamed = 0, 0
+        for location in lang_server.request_references(relative_path, line, column) or []:
+            path, start = location["relativePath"], location["range"]["start"]
+            if path == relative_path and (start["line"], start["character"]) == (line, column):
+                continue
+            n_references += 1
+            if path is None or word.search(self.project.read_file(path).split("\n")[start["line"]]):
+                n_not_renamed += 1
+        if n_references > 0:
+            return n_not_renamed
+        count = 0
         suffix = os.path.splitext(relative_path)[1]
         for source_file in self.project.gather_source_files():
             other = source_file.rel_path
