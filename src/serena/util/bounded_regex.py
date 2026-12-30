@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -89,14 +90,18 @@ class _WorkerProcess:
     @staticmethod
     def _stop(process: subprocess.Popen[bytes]) -> None:
         process.kill()
-        process.communicate()
+        try:
+            # an interrupted poll() leaves the process object locked for good, so that an unlimited wait would never return
+            process.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
 
     @staticmethod
     def _exchange(process: subprocess.Popen[bytes], request: Any, time_limit: float) -> Any:
         """
         Sends a request, if any, and waits for the response.
 
-        :raises TimeoutError: if the time limit was exceeded, in which case the process was ended
+        :raises TimeoutError: if the time limit was exceeded
         """
         assert process.stdin is not None and process.stdout is not None
         is_expired = threading.Event()
@@ -106,6 +111,7 @@ class _WorkerProcess:
             process.kill()
 
         response = None
+        deadline = time.monotonic() + time_limit
         timer = threading.Timer(time_limit, expire)
         timer.daemon = True
         try:
@@ -115,13 +121,13 @@ class _WorkerProcess:
                 process.stdin.flush()
             response = pickle.load(process.stdout)
         except (EOFError, OSError, pickle.UnpicklingError) as e:
-            if not is_expired.is_set():
+            if not is_expired.is_set() and time.monotonic() < deadline:
                 raise RegexMatchingError(f"The process that matches regular expressions ended unexpectedly: {e!r}") from e
         finally:
             timer.cancel()
             if timer.is_alive():
                 timer.join()
-        if is_expired.is_set():
+        if is_expired.is_set() or time.monotonic() >= deadline:
             raise TimeoutError
         return response
 
