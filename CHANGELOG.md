@@ -164,6 +164,8 @@ Status of the `main` branch. Changes prior to the next official version change w
     nested classes and a large template made all subsequent symbol requests hang until the tool timeout
   - TypeScript: add the setting `tsdk_path`, the TypeScript installation that serves untrusted projects. With `ls_path`
     set, the language server did not start for them, since Serena manages no installation then
+  - Performance: Go (gopls) files are no longer opened in the language server to request their symbols, which made the
+    first project-wide symbol search in a project slow, since gopls reworks its workspace for each opened and closed file
 
 * CLI:
   - health-check: Remove the "find references" step, as it is not universally supported by language servers (#2253)

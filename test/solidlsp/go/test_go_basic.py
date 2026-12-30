@@ -249,3 +249,52 @@ class TestGoBuildTags:
                 f"Found malformed symbols: {[format_symbol_for_assert(sym) for sym in malformed_symbols]}",
                 pytrace=False,
             )
+
+
+@pytest.mark.go
+class TestGoDocumentSymbolsFreshness:
+    """
+    Tests that the symbols of a file are those of its current contents, whatever version of it gopls has read before.
+    """
+
+    @staticmethod
+    def _symbol_names(ls: SolidLanguageServer, relative_path: str) -> list[str]:
+        return [symbol["name"] for symbol in ls.request_document_symbols(relative_path).root_symbols]
+
+    @staticmethod
+    def _create_project(tmp_path: Path, source: str) -> Path:
+        repo_path = tmp_path / "repo"
+        repo_path.mkdir()
+        (repo_path / "go.mod").write_text("module example\n\ngo 1.21\n", encoding="utf-8")
+        (repo_path / "a.go").write_text(source, encoding="utf-8")
+        return repo_path
+
+    def test_file_changed_on_disk(self, tmp_path: Path) -> None:
+        from test.conftest import start_ls_context
+
+        repo_path = self._create_project(tmp_path, "package example\n\nfunc Before() {}\n")
+        with start_ls_context(LanguageServerId.GO, repo_path=str(repo_path), solidlsp_dir=tmp_path) as ls:
+            assert self._symbol_names(ls, "a.go") == ["Before"]
+
+            (repo_path / "a.go").write_text("package example\n\n// comment\n\nfunc After() {}\n", encoding="utf-8")
+            assert self._symbol_names(ls, "a.go") == ["After"]
+
+            (repo_path / "b.go").write_text("package example\n\nfunc Created() {}\n", encoding="utf-8")
+            assert self._symbol_names(ls, "b.go") == ["Created"]
+
+    def test_unsaved_changes(self, tmp_path: Path) -> None:
+        from test.conftest import start_ls_context
+
+        repo_path = self._create_project(tmp_path, "package example\n\nfunc Saved() {}\n")
+        with start_ls_context(LanguageServerId.GO, repo_path=str(repo_path), solidlsp_dir=tmp_path) as ls:
+            with ls.open_file("a.go", open_in_ls=False) as file_buffer:
+                file_buffer.contents = "package example\n\nfunc Unsaved() {}\n"
+                assert self._symbol_names(ls, "a.go") == ["Unsaved"]
+
+    def test_file_in_encoding_unknown_to_gopls(self, tmp_path: Path) -> None:
+        from test.conftest import start_ls_context
+
+        repo_path = self._create_project(tmp_path, "")
+        (repo_path / "a.go").write_text("package example\n\nfunc Encoded() {}\n", encoding="utf-16")
+        with start_ls_context(LanguageServerId.GO, repo_path=str(repo_path), solidlsp_dir=tmp_path) as ls:
+            assert self._symbol_names(ls, "a.go") == ["Encoded"]

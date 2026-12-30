@@ -172,6 +172,13 @@ class LSPFileBuffer:
                     }
                 )
 
+    @property
+    def is_open_in_ls(self) -> bool:
+        """
+        Whether the language server was told about the file's contents by a notification, i.e. does not read them from disk
+        """
+        return self._is_open_in_ls
+
     def close(self) -> None:
         if self._is_open_in_ls:
             self.language_server.server.notify.did_close_text_document(
