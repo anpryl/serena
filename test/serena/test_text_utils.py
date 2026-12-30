@@ -1,4 +1,5 @@
 import re
+import signal
 import time
 from collections.abc import Callable
 
@@ -91,6 +92,33 @@ class TestBoundedRegexMatching:
         with pytest.raises(ValueError, match="time limit"):
             search_text(self.RUNAWAY, content=self.CONTENT)
         assert len(search_text(r"^func", content=self.CONTENT)) == 1
+
+    @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs an interval timer")
+    def test_interrupted_match_does_not_affect_the_next_one(self):
+        def interrupt(*_: object) -> None:
+            raise KeyboardInterrupt
+
+        previous_handler = signal.signal(signal.SIGALRM, interrupt)
+        try:
+            search_text("warm", content="up")
+            signal.setitimer(signal.ITIMER_REAL, 0.3)
+            with pytest.raises(KeyboardInterrupt):
+                search_text(self.RUNAWAY, content=self.CONTENT)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous_handler)
+        replacer = ContentReplacer("regex", allow_multiple_occurrences=False)
+        assert replacer.replace("keep\nfoo = 1\nkeep\n", r"foo = \d", "foo = 2") == "keep\nfoo = 2\nkeep\n"
+
+    @pytest.mark.parametrize(
+        "pattern, content",
+        [
+            (r"\s*X", "\n" + " " * 100_000 + "X"),
+            (r"\w+ .*?(?=^class )", "def f(self):\n    return self.value\n\n" * 4000 + "class A:\n"),
+        ],
+    )
+    def test_search_takes_no_longer_than_its_matches(self, pattern: str, content: str):
+        assert len(search_text(pattern, content=content)) == 1
 
     def test_runaway_expression_is_reported_once_for_many_files(self):
         started = time.monotonic()

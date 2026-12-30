@@ -45,7 +45,7 @@ class BoundedMatch:
     spans: tuple[tuple[int, int], ...]
     """the spans of the match and its groups, ``(-1, -1)`` for a group that did not participate"""
     contains_further_match: bool
-    """whether the match probably covers more than intended (see :func:`regex_worker.find_matches`)"""
+    """whether the match probably covers more than intended (see :func:`regex_worker.find_matches`); False if not checked"""
 
     @property
     def text(self) -> str:
@@ -71,20 +71,24 @@ class _WorkerProcess:
     is ended when a request exceeds its time limit, and ends by itself when this process does.
     """
 
+    _START_LIMIT_SECONDS = 60.0
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
 
     def _start(self) -> subprocess.Popen[bytes]:
-        process = subprocess.Popen(
+        process = self._process = subprocess.Popen(
             [sys.executable, "-I", "-S", regex_worker.__file__],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess_kwargs().get("creationflags", 0),
         )
-        self._process = process
-        self._receive(process)
+        try:
+            self._exchange(process, None, self._START_LIMIT_SECONDS)
+        except TimeoutError as e:
+            raise RegexMatchingError("The process that matches regular expressions did not start") from e
         return process
 
     def _stop(self) -> None:
@@ -93,50 +97,54 @@ class _WorkerProcess:
             process.kill()
             process.communicate()
 
-    @staticmethod
-    def _receive(process: subprocess.Popen[bytes]) -> Any:
-        assert process.stdout is not None
-        return pickle.load(process.stdout)
+    def _exchange(self, process: subprocess.Popen[bytes], request: Any, time_limit: float) -> Any:
+        """
+        Sends a request, if any, and waits for the response. The process is kept only if the exchange was completed in time,
+        because it would otherwise answer the next request with the response to this one.
 
-    def find_matches(self, pattern: str, flags: int, text: str, time_limit: float) -> list[tuple[tuple[tuple[int, int], ...], bool]]:
+        :raises TimeoutError: if the time limit was exceeded
+        """
+        assert process.stdin is not None and process.stdout is not None
+        is_expired = threading.Event()
+        is_complete = False
+
+        def expire() -> None:
+            is_expired.set()
+            process.kill()
+
+        timer = threading.Timer(time_limit, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            if request is not None:
+                pickle.dump(request, process.stdin)
+                process.stdin.flush()
+            response = pickle.load(process.stdout)
+            is_complete = True
+            return response
+        except (EOFError, OSError, pickle.UnpicklingError) as e:
+            if is_expired.is_set():
+                raise TimeoutError from e
+            raise RegexMatchingError(f"The process that matches regular expressions ended unexpectedly: {e!r}") from e
+        finally:
+            timer.cancel()
+            timer.join()
+            if is_expired.is_set() or not is_complete:
+                self._stop()
+
+    def find_matches(self, *arguments: Any, time_limit: float) -> list[tuple[tuple[tuple[int, int], ...], bool]]:
         """
         Applies :func:`regex_worker.find_matches`.
 
+        :param arguments: the arguments of the function
         :param time_limit: the time limit, in seconds, which does not include the start of the process
+        :raises TimeoutError: if the time limit was exceeded
         """
         with self._lock:
-            is_expired = threading.Event()
-            timer: threading.Timer | None = None
-            try:
-                process = self._process
-                if process is None or process.poll() is not None:
-                    process = self._start()
-
-                # end the process once the time limit is exceeded, which ends the wait for its response
-                def expire() -> None:
-                    is_expired.set()
-                    process.kill()
-
-                timer = threading.Timer(time_limit, expire)
-                timer.daemon = True
-                timer.start()
-
-                assert process.stdin is not None
-                pickle.dump((pattern, flags, text, time_limit), process.stdin)
-                process.stdin.flush()
-                is_success, result = self._receive(process)
-            except (EOFError, OSError, pickle.UnpicklingError) as e:
-                self._stop()
-                if is_expired.is_set():
-                    raise RegexTimeLimitExceededError(pattern, time_limit) from e
-                raise RegexMatchingError(f"The process that matches regular expressions ended unexpectedly: {e!r}") from e
-            finally:
-                if timer is not None:
-                    timer.cancel()
-                    timer.join()
-                if is_expired.is_set():
-                    self._stop()
-
+            process = self._process
+            if process is None or process.poll() is not None:
+                process = self._start()
+            is_success, result = self._exchange(process, (time_limit, arguments), time_limit)
         if not is_success:
             raise result
         return result
@@ -166,24 +174,30 @@ class BoundedPattern:
         self._is_literal = is_literal
         re.compile(self._pattern, self._flags)
 
-    def finditer(self, text: str) -> list[BoundedMatch]:
+    def finditer(self, text: str, detect_over_matches: bool = False) -> list[BoundedMatch]:
         """
         :param text: the text to search
+        :param detect_over_matches: whether to determine :attr:`BoundedMatch.contains_further_match`
         :return: all non-overlapping matches
         """
+        arguments = (self._pattern, self._flags, text, detect_over_matches)
         if self._is_literal:
-            matches = regex_worker.find_matches(self._pattern, self._flags, text)
+            matches = regex_worker.find_matches(*arguments)
         else:
-            matches = self._worker.find_matches(self._pattern, self._flags, text, self.TIME_LIMIT_SECONDS)
+            try:
+                matches = self._worker.find_matches(*arguments, time_limit=self.TIME_LIMIT_SECONDS)
+            except TimeoutError as e:
+                raise RegexTimeLimitExceededError(self._pattern, self.TIME_LIMIT_SECONDS) from e
         return [BoundedMatch(text, spans, contains_further_match) for spans, contains_further_match in matches]
 
     def subn(self, replacement: Callable[[BoundedMatch], str], text: str) -> tuple[str, int]:
         """
-        :param replacement: the function that provides the replacement of a match
+        :param replacement: the function that provides the replacement of a match, whose
+            :attr:`BoundedMatch.contains_further_match` is determined
         :param text: the text in which to replace all matches
         :return: the updated text and the number of replacements
         """
-        matches = self.finditer(text)
+        matches = self.finditer(text, detect_over_matches=True)
         parts: list[str] = []
         position = 0
         for match in matches:

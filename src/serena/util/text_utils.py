@@ -579,7 +579,7 @@ class MultiFileContentReplacer:
         occurrences: list[ReplacementOccurrence] = []
         for relative_path, content in files:
             content_digest = self._digest(content)
-            for index_in_file, match in enumerate(pattern.finditer(content)):
+            for index_in_file, match in enumerate(pattern.finditer(content, detect_over_matches=True)):
                 matched_text = match.text
                 replacement = self._expand_backreferences(match, repl) if self.mode == "regex" else repl
                 # same over-match heuristic as ContentReplacer: for a multi-line match, the pattern

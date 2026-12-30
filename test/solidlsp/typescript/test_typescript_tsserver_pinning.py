@@ -34,7 +34,7 @@ def test_untrusted_project_pins_managed_tsserver(tmp_path: Path) -> None:
 
     initialization_options = server._create_base_initialize_params()["initializationOptions"]
 
-    assert initialization_options["tsserver"] == {"path": str(tsdk_path)}
+    assert initialization_options["tsserver"] == {"path": str(tsdk_path / "tsserver.js")}
     # the pin must not displace the options that were already being sent
     assert initialization_options["disableAutomaticTypingAcquisition"] is True
 
@@ -48,7 +48,7 @@ def test_untrusted_project_pins_tsserver_of_requested_versions(tmp_path: Path) -
 
     initialization_options = server._create_base_initialize_params()["initializationOptions"]
 
-    assert initialization_options["tsserver"] == {"path": str(tsdk_path)}
+    assert initialization_options["tsserver"] == {"path": str(tsdk_path / "tsserver.js")}
 
 
 def test_untrusted_project_pins_configured_installation(tmp_path: Path) -> None:
@@ -57,7 +57,18 @@ def test_untrusted_project_pins_configured_installation(tmp_path: Path) -> None:
 
     initialization_options = server._create_base_initialize_params()["initializationOptions"]
 
-    assert initialization_options["tsserver"] == {"path": str(tsdk_path)}
+    assert initialization_options["tsserver"] == {"path": str(tsdk_path / "tsserver.js")}
+
+
+def test_pinned_tsserver_does_not_depend_on_the_name_of_its_directory(tmp_path: Path) -> None:
+    """Given a directory, the server would look for `lib/tsserver.js` and otherwise load the project's own tsserver."""
+    directory = _create_managed_installation(tmp_path, install_dirname="elsewhere").rename(tmp_path / "elsewhere" / "dist")
+    (directory.parent / "package.json").write_text('{"version": "5.9.3"}', encoding="utf-8")
+    server = _create_server(tmp_path, is_project_trusted=False, custom_settings={"tsdk_path": str(directory)})
+
+    initialization_options = server._create_base_initialize_params()["initializationOptions"]
+
+    assert initialization_options["tsserver"] == {"path": str(directory / "tsserver.js")}
 
 
 @pytest.mark.parametrize("defect", ["relative", "no-tsserver", "no-version", "missing"])

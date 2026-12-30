@@ -398,16 +398,15 @@ class TypeScriptLanguageServer(SolidLanguageServer):
         return os.path.join(install_dir, "node_modules", "typescript", "lib")
 
     @staticmethod
-    def _is_typescript_lib_directory(path: str) -> bool:
+    def _is_used_as_given(tsserver_path: str) -> bool:
         """
-        :return: whether typescript-language-server accepts the path as a TypeScript installation, i.e. does not fall back to
-            the workspace's own. It takes the version from the ``package.json`` next to the ``lib`` directory, and resolves a
-            relative path against the workspace.
+        :return: whether typescript-language-server runs this very file when it is configured as `tsserver.path`. It does so
+            for a regular file of this name whose package states a version, and otherwise falls back to the workspace's own.
         """
-        if not os.path.isabs(path) or not os.path.isfile(os.path.join(path, "tsserver.js")):
+        if os.path.basename(tsserver_path) != "tsserver.js" or not os.path.isfile(tsserver_path):
             return False
         try:
-            with open(os.path.join(os.path.dirname(os.path.normpath(path)), "package.json"), encoding="utf-8") as f:
+            with open(os.path.join(os.path.dirname(os.path.dirname(tsserver_path)), "package.json"), encoding="utf-8") as f:
                 return bool(json.load(f).get("version"))
         except (OSError, ValueError, AttributeError):
             return False
@@ -429,7 +428,8 @@ class TypeScriptLanguageServer(SolidLanguageServer):
         if self.config.is_project_trusted:
             return {}
         tsdk_path = self._get_pinned_tsdk_path()
-        if not self._is_typescript_lib_directory(tsdk_path):
+        tsserver_path = os.path.realpath(os.path.join(tsdk_path, "tsserver.js"))
+        if not os.path.isabs(tsdk_path) or not self._is_used_as_given(tsserver_path):
             raise SolidLSPException(
                 f"Cannot pin tsserver for untrusted project {self.repository_root_path}: no TypeScript "
                 f"installation with a tsserver.js at the absolute path {tsdk_path}. Refusing to continue without the pin, because the project's "
@@ -438,8 +438,8 @@ class TypeScriptLanguageServer(SolidLanguageServer):
                 f"or drop the 'ls_path'/'ls_base_cmd' setting for typescript so that the TypeScript "
                 f"installation is managed here."
             )
-        log.info("Project is not trusted; pinning tsserver to %s", tsdk_path)
-        return {"tsserver": {"path": tsdk_path}}
+        log.info("Project is not trusted; pinning tsserver to %s", tsserver_path)
+        return {"tsserver": {"path": tsserver_path}}
 
     def _create_base_initialize_params(self) -> dict:
         initialize_params = {
