@@ -100,6 +100,8 @@ Status of the `main` branch. Changes prior to the next official version change w
     removed worktrees from leaving stale entries in the caches across sessions (#2320)
   - Fix: on Windows, switching between forward slashes and backslashes in a file path no longer creates
     duplicate symbol cache entries or reopens the file to request the same symbols again (#2337)
+  - Fix: a file saved while its symbols were requested, and later restored to its earlier contents, kept the symbols
+    of the wrong version until it changed again
   - Fix: with `python_jedi`, the range of a decorated function or class started at the `def`/`class` line,
     so `insert_before_symbol` inserted content between the decorators and the definition (moving the
     decorators onto the inserted code). The range now starts at the first decorator, as with pyright (#2353)

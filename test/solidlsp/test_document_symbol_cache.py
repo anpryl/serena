@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from solidlsp.ls import LSPFileBuffer
 from solidlsp.ls_config import LanguageServerId
 from test.conftest import get_repo_path, start_ls_context
 from test.solidlsp.conftest import document_symbol_names
@@ -72,6 +74,46 @@ def test_full_symbol_tree_prunes_only_deleted_files(tmp_path: Path) -> None:
             request.assert_not_called()
             assert document_symbol_names(ls, "src/removed.mrc") == ["removed"]
             request.assert_called()
+
+
+@pytest.mark.msl
+@pytest.mark.parametrize("save_after_answer", [False, True], ids=["before_opening", "after_answer"])
+def test_file_saved_during_the_request_does_not_change_the_symbols_of_its_earlier_contents(tmp_path: Path, save_after_answer: bool) -> None:
+    """A file that is saved while its symbols are requested, and then restored, has the symbols of the restored contents."""
+    source = tmp_path / "a.mrc"
+    original, saved = "alias original { echo -a 1 }\n", "\n\nalias saved { echo -a 2 }\n"
+    source.write_text(original, encoding="utf-8")
+
+    def write(contents: str) -> None:
+        # a distinctly later modification time makes the change visible whatever the file system's resolution
+        modification_time = source.stat().st_mtime + 10
+        source.write_text(contents, encoding="utf-8")
+        os.utime(source, (modification_time, modification_time))
+
+    with start_ls_context(LanguageServerId.MSL, repo_path=str(tmp_path)) as ls:
+        # save the file once during the request, before or after the language server learns its contents
+        request, can_open = ls.server.send.document_symbol, ls.can_open_in_ls
+
+        def request_then_save(params: Any) -> Any:
+            response = request(params)
+            write(saved)
+            return response
+
+        def save_then_open(file_buffer: LSPFileBuffer) -> bool:
+            write(saved)
+            return can_open(file_buffer)
+
+        with (
+            patch.object(ls.server.send, "document_symbol", request_then_save)
+            if save_after_answer
+            else patch.object(ls, "can_open_in_ls", save_then_open)
+        ):
+            ls.request_document_symbols("a.mrc")
+
+        write(original)
+        (symbol,) = ls.request_document_symbols("a.mrc").root_symbols
+        assert symbol["name"] == "original"
+        assert symbol["body"].get_text() == original.strip()
 
 
 @pytest.mark.msl

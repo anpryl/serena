@@ -2038,7 +2038,8 @@ class SolidLanguageServer(ABC):
             # Only cache non-empty results. An empty or None response can occur when the language server
             # has not yet finished indexing or building the project (e.g. Lean 4 before `lake build`),
             # and caching it would permanently serve stale data even after the project is ready.
-            if response:
+            # If the contents changed during the request, it is unknown which of them the response describes.
+            if response and fd.content_hash == content_hash:
                 self._raw_document_symbols_cache.put(relative_file_path, content_hash, response)
 
             return response
@@ -2113,8 +2114,9 @@ class SolidLanguageServer(ABC):
             # no cached result: get the raw root symbols from the language server
             document_symbols = self._build_document_symbols_from_raw_symbols(relative_file_path, file_buffer=file_data)
 
-            # update cache (only cache non-empty results to avoid permanently caching unindexed responses)
-            if document_symbols.root_symbols:
+            # update cache (only cache non-empty results to avoid permanently caching unindexed responses,
+            # and only if the contents, from which the symbol bodies are taken, did not change in the meantime)
+            if document_symbols.root_symbols and file_data.content_hash == content_hash:
                 self._document_symbols_cache.put(relative_file_path, content_hash, document_symbols)
 
             return document_symbols
