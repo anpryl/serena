@@ -79,6 +79,10 @@ class TestDenials:
             "awk '{\n  print\n}' app.py",
             "(X=$(echo a)); cat app.py",
             "cat > notes.md <<'EOF'\ntext\nEOF\ncat app.py",
+            "/bin/cat < app.py",
+            "X=$(< app.py)",
+            "echo hi # note\\\ncat app.py",
+            "echo it\\'s\ncat app.py",
         ],
     )
     def test_bash_read_is_denied(self, project: Project, command: str):
@@ -87,7 +91,18 @@ class TestDenials:
         assert output is not None
         assert "find_symbol" in output["permissionDecisionReason"]
 
-    @pytest.mark.parametrize("command", ["sed -i 's/1/2/' app.py", "cat > app.py <<EOF\nx\nEOF", "echo x | tee app.py", "echo x >> app.py"])
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -i 's/1/2/' app.py",
+            "cat > app.py <<EOF\nx\nEOF",
+            "echo x | tee app.py",
+            "echo x >> app.py",
+            "> app.py",
+            "cat <<EOF \\\n > app.py\nx\nEOF",
+            "# with <<EOF\ncat > app.py <<EOF\nx\nEOF",
+        ],
+    )
     def test_bash_write_to_existing_code_file_is_denied(self, project: Project, command: str):
         output = project.bash(command)
         assert _denied(output)
@@ -114,6 +129,9 @@ class TestPasses:
             "X=$(cat log.txt); python app.py",
             "cat > notes.md <<'EOF'\ncat app.py\nEOF",
             "ssh host 'bash -s' < app.py",
+            "bash -s -- cat < app.py",
+            "printf '%s' ');' cat app.py",
+            "cat `find /tmp -name '*.py'`",
         ],
     )
     def test_running_or_mentioning_a_code_file_passes(self, project: Project, command: str):

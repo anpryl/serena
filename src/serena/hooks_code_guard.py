@@ -13,7 +13,6 @@ import hashlib
 import os
 import re
 from collections.abc import Iterable, Iterator
-from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -121,26 +120,24 @@ class CodeFileGuardHook(PreToolUseHook):
         """:return: the operands the command reads, and those it writes (some are not files; the caller filters)"""
         reads: list[str] = []
         writes: list[str] = []
-        command_line = ShellCommandLine(command)
-        for invocation in command_line.invocations:
+        for invocation in ShellCommandLine(command).invocations:
             program = invocation.program
+            is_reader = program in PreToolUseRemindAboutSymbolicToolsHook._READ_SHELL_COMMANDS
             if program == "tee":
                 writes.extend(invocation.get_operands())
-            elif program in PreToolUseRemindAboutSymbolicToolsHook._READ_SHELL_COMMANDS:
+            elif is_reader:
                 if PreToolUseRemindAboutSymbolicToolsHook._is_read_invocation(invocation):
                     reads.extend(invocation.get_operands())
                 else:
                     writes.extend(invocation.get_operands())
 
-        # collect the redirection targets; input shows a file only to a reading program, others run or process it (``bash < x.sh``)
-        for _, group in groupby(command_line.tokens, key=ShellCommandLine.CONTROL_OPERATORS.__contains__):
-            words = list(group)
-            has_reader = not PreToolUseRemindAboutSymbolicToolsHook._READ_SHELL_COMMANDS.isdisjoint(words)
-            for operator, target in pairwise(words):
-                if operator in self._SHELL_WRITE_OPERATORS:
-                    writes.append(target)
-                elif operator == self._SHELL_READ_OPERATOR and has_reader:
-                    reads.append(target)
+            # collect the redirection targets; a program that is no reader runs or processes its input (``bash < x.sh``),
+            # and input without a program is a read (``$(< x.sh)``)
+            for redirection in invocation.redirections:
+                if redirection.operator in self._SHELL_WRITE_OPERATORS:
+                    writes.append(redirection.target)
+                elif redirection.operator == self._SHELL_READ_OPERATOR and (is_reader or not program):
+                    reads.append(redirection.target)
         return reads, writes
 
     def _extensions_of(self, root: str) -> frozenset[str]:

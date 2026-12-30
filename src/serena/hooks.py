@@ -4,7 +4,6 @@ import json
 import os
 import pickle
 import re
-import shlex
 import shutil
 import sys
 from abc import ABC, abstractmethod
@@ -12,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, Self
 
@@ -298,124 +298,149 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
         """
         Command line of a shell-command tool call, parsed into the program invocations it comprises,
         e.g. ``cd repo && rg foo src`` comprises invocations of ``cd`` and ``rg``.
-        Parsing is best-effort: an unparsable command line (e.g. one with unbalanced quotes) is split at whitespace.
+        Parsing is best-effort: the contents of quoted text, substitutions in backticks and heredocs are not parsed as commands.
         """
 
-        CONTROL_OPERATORS = frozenset(("&&", "||", ";", ";;", "|", "|&", "&", "(", ")", "\n"))
-        _REDIRECTION_OPERATORS = frozenset((">", ">>", ">|", ">&", "&>", "&>>", "<", "<<", "<<<", "<&", "<>"))
-        _OPERATOR_CHARACTERS = "();<>|&\n"
-        _OPERATOR_PATTERN = re.compile(
-            "|".join(
-                re.escape(operator) for operator in sorted(CONTROL_OPERATORS | _REDIRECTION_OPERATORS, key=lambda operator: -len(operator))
-            )
+        _CONTROL_OPERATORS = frozenset(("&&", "||", ";", ";;", "|", "|&", "&", "(", ")", "\n"))
+        _HEREDOC_OPERATORS = frozenset(("<<", "<<-"))
+        _LEXEME_PATTERN = re.compile(
+            r"""
+            (?P<continuation> \\\n )
+            | (?P<blank> [ \t\r]+ )
+            | (?P<operator> &>> | <<< | <<- | && | \|\| | ;; | \|& | << | <> | <& | >> | >\| | >& | &> | [();<>|&\n] )
+            | \$?'(?P<single_quoted> (?<=\$') (?:\\.|[^'\\])* | (?<!\$') [^']* )'
+            | "(?P<double_quoted> (?:\\.|[^"\\])* )"
+            | (?P<substitution> `(?:\\.|[^`\\])*` )
+            | \\(?P<escaped> . )
+            | (?P<plain> [^\s\\'"`$();<>|&]+ | . )
+            """,
+            re.VERBOSE | re.DOTALL,
         )
         _PREFIX_COMMANDS = frozenset(("command", "env", "exec"))
         _ENV_ASSIGNMENT_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-        _HEREDOC_PATTERN = re.compile(r"(?<!<)<<(?P<dash>-?)[ \t]*(?P<quote>['\"]?)\\?(?P<delimiter>[\w.-]+)(?P=quote)")
+
+        @dataclass(frozen=True)
+        class Token:
+            text: str
+            is_operator: bool
+
+        @dataclass(frozen=True)
+        class Redirection:
+            operator: str
+            target: str
 
         @dataclass(frozen=True)
         class Invocation:
             program: str
-            """the name of the invoked program (base name, lowercase)"""
+            """the name of the invoked program (base name, lowercase); empty if there is none, e.g. in ``> file``"""
             arguments: tuple[str, ...]
+            redirections: "tuple[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Redirection, ...]" = ()
 
             def get_operands(self) -> list[str]:
                 """:return: the arguments which are not options"""
                 return [argument for argument in self.arguments if argument and not argument.startswith("-")]
 
         def __init__(self, command_line: str):
-            self.invocations: list[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Invocation] = []
-            self.tokens = self._tokenize(self._remove_heredoc_bodies(command_line))
-            """the words and operators of the command line, a line break being an operator"""
-            for segment in self._split_into_simple_commands(self.tokens):
-                invocation = self._create_invocation(segment)
-                if invocation is not None:
-                    self.invocations.append(invocation)
+            self.invocations = [
+                self._create_invocation(command) for command in self._split_into_simple_commands(self._tokenize(command_line))
+            ]
 
         @classmethod
-        def _remove_heredoc_bodies(cls, command_line: str) -> str:
+        def _tokenize(cls, command_line: str) -> list[Token]:
             """
-            :return: the command line with each heredoc body (including the closing delimiter) replaced by a command separator.
-                A heredoc without a closing delimiter is left unchanged.
+            :return: the unquoted words and the operators of the command line, without comments and heredoc bodies.
+                A line break is an operator. A quote without a counterpart is part of its word.
             """
-            lines = command_line.split("\n")
-            result: list[str] = []
-            index = 0
-            while index < len(lines):
-                line = lines[index]
-                result.append(line)
-                index += 1
-                body_start = index
+            tokens: list[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Token] = []
+            word: str | None = None
+            line_start = 0
+            position = 0
+            while position < len(command_line):
+                # skip a comment, which only starts where a word could
+                if word is None and command_line[position] == "#":
+                    line_end = command_line.find("\n", position)
+                    position = line_end if line_end >= 0 else len(command_line)
+                    continue
 
-                # skip the bodies of all heredocs opened in this line, which follow each other in order
-                for match in cls._HEREDOC_PATTERN.finditer(line):
-                    for end in range(index, len(lines)):
-                        candidate = lines[end].lstrip("\t") if match.group("dash") else lines[end]
-                        if candidate == match.group("delimiter"):
-                            index = end + 1
-                            break
+                match = cls._LEXEME_PATTERN.match(command_line, position)
+                assert match is not None and match.lastgroup is not None
+                position = match.end()
+                kind = match.lastgroup
+                if kind == "continuation":
+                    continue
+                if kind not in ("blank", "operator"):
+                    word = (word or "") + match.group(kind)
+                    continue
 
-                if index > body_start:
-                    result.append(";")
-            return "\n".join(result)
-
-        @classmethod
-        def _tokenize(cls, command_line: str) -> list[str]:
-            # join continued lines, and double the other line breaks, as shlex drops a comment along with the one that ends it
-            command_line = command_line.replace("\\\n", "").replace("\n", "\n\n")
-
-            lexer = shlex.shlex(command_line, posix=True, punctuation_chars=cls._OPERATOR_CHARACTERS)
-            lexer.whitespace = " \t\r"
-            lexer.whitespace_split = True
-            try:
-                words = list(lexer)
-            except ValueError:
-                return re.findall(r"\n|\S+", command_line)
-
-            # separate adjacent operators, which shlex returns as one word, e.g. ``);``
-            tokens: list[str] = []
-            for word in words:
-                if word and set(word) <= set(cls._OPERATOR_CHARACTERS):
-                    tokens.extend(cls._OPERATOR_PATTERN.findall(word))
-                else:
-                    tokens.append(word)
+                # end the current word
+                if word is not None:
+                    tokens.append(cls.Token(word, is_operator=False))
+                    word = None
+                if kind == "operator":
+                    tokens.append(cls.Token(match.group(), is_operator=True))
+                    if match.group() == "\n":
+                        position = cls._skip_heredoc_bodies(command_line, position, tokens[line_start:])
+                        line_start = len(tokens)
+            if word is not None:
+                tokens.append(cls.Token(word, is_operator=False))
             return tokens
 
         @classmethod
-        def _split_into_simple_commands(cls, tokens: list[str]) -> list[list[str]]:
-            segments: list[list[str]] = [[]]
-            skip_next = False
-            for token in tokens:
-                if skip_next:
-                    skip_next = False
-                elif token in cls.CONTROL_OPERATORS:
-                    segments.append([])
-                elif token in cls._REDIRECTION_OPERATORS:
-                    # the redirection target is not an argument of the invoked program
-                    skip_next = True
-                else:
-                    segments[-1].append(token)
-            return [segment for segment in segments if segment]
+        def _skip_heredoc_bodies(cls, command_line: str, position: int, line: list[Token]) -> int:
+            """
+            :param position: the start of the text after the line
+            :param line: the tokens of the line, which may open several heredocs, whose bodies follow each other in order
+            :return: the end of the heredoc bodies. A heredoc without a closing delimiter has no body.
+            """
+            for operator, delimiter in pairwise(line):
+                if operator.is_operator and operator.text in cls._HEREDOC_OPERATORS and not delimiter.is_operator:
+                    indentation = r"\t*" if operator.text == "<<-" else ""
+                    closing_line = re.compile(rf"^{indentation}{re.escape(delimiter.text)}(?:\n|\Z)", re.MULTILINE)
+                    match = closing_line.search(command_line, position)
+                    if match is not None:
+                        position = match.end()
+            return position
 
         @classmethod
-        def _create_invocation(cls, segment: list[str]) -> "PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Invocation | None":
+        def _split_into_simple_commands(cls, tokens: list[Token]) -> list[list[Token]]:
+            commands: list[list[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Token]] = [[]]
+            for token in tokens:
+                if token.is_operator and token.text in cls._CONTROL_OPERATORS:
+                    commands.append([])
+                else:
+                    commands[-1].append(token)
+            return [command for command in commands if command]
+
+        @classmethod
+        def _create_invocation(cls, command: list[Token]) -> Invocation:
+            # separate the redirections from the words
+            words: list[str] = []
+            redirections: list[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Redirection] = []
+            operator: str | None = None
+            for token in command:
+                if token.is_operator:
+                    operator = token.text
+                elif operator is not None:
+                    redirections.append(cls.Redirection(operator, token.text))
+                    operator = None
+                else:
+                    words.append(token.text)
+
             # skip variable assignments and prefix commands (along with their options) preceding the actual program
             index = 0
-            while index < len(segment):
-                token = segment[index]
-                if cls._ENV_ASSIGNMENT_PATTERN.match(token):
+            while index < len(words):
+                word = words[index]
+                if cls._ENV_ASSIGNMENT_PATTERN.match(word):
                     index += 1
-                elif os.path.basename(token).lower() in cls._PREFIX_COMMANDS:
+                elif os.path.basename(word).lower() in cls._PREFIX_COMMANDS:
                     index += 1
-                    while index < len(segment) and segment[index].startswith("-"):
+                    while index < len(words) and words[index].startswith("-"):
                         index += 1
                 else:
                     break
-            if index == len(segment):
-                return None
 
-            program = os.path.basename(segment[index]).lower()
-            return cls.Invocation(program=program, arguments=tuple(segment[index + 1 :]))
+            program = os.path.basename(words[index]).lower() if index < len(words) else ""
+            return cls.Invocation(program=program, arguments=tuple(words[index + 1 :]), redirections=tuple(redirections))
 
     #: substrings that, combined with ``"file"`` in the tool name, identify a
     #: read-file tool for non-Claude-Code clients (whose tool names vary across
