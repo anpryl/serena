@@ -17,20 +17,21 @@ from test.conftest import agent_for_project_context, get_repo_path
 
 class TestRenameOutcome:
     @staticmethod
-    def _outcome(changed_files: tuple[str, ...], n_changes: int, n_other_uses: int) -> RenameOutcome:
-        return RenameOutcome("f", "g", changed_files, n_changes, declaration_file="a.js", n_other_uses=n_other_uses)
+    def _outcome(changed_files: tuple[str, ...], n_changes: int, n_uses_left: int) -> RenameOutcome:
+        return RenameOutcome("f", "g", changed_files, n_changes, n_uses_left=n_uses_left)
 
     def test_message_names_the_changed_files(self) -> None:
-        message = self._outcome(("a.js", "b.js"), 2, 1).message()
+        message = self._outcome(("a.js", "b.js"), 2, 0).message()
         assert "a.js" in message and "b.js" in message
         assert "Warning" not in message
 
-    def test_declaration_only_with_references_warns(self) -> None:
-        message = self._outcome(("a.js",), 1, 3).message()
-        assert "only the declaration was renamed" in message
+    @pytest.mark.parametrize("changed_files, n_changes", [(("a.js",), 1), (("a.js", "b.js"), 4)])
+    def test_uses_left_warn(self, changed_files: tuple[str, ...], n_changes: int) -> None:
+        message = self._outcome(changed_files, n_changes, 3).message()
+        assert "3 other use(s) of 'f' were left unchanged" in message
         assert "rename the remaining uses by hand" in message
 
-    def test_declaration_only_without_references_does_not_warn(self) -> None:
+    def test_no_uses_left_do_not_warn(self) -> None:
         assert "Warning" not in self._outcome(("a.js",), 1, 0).message()
 
 
@@ -99,19 +100,93 @@ def test_rename_result_names_the_changed_files(renaming_agent: SerenaAgent) -> N
         (
             LanguageServerId.TYPESCRIPT,
             {
-                "plain_js/def.js": "export function renamable() { return 1; }\n",
+                "plain_js/def.js": "export function renamable() { return 1; }\nexport const own = renamable();\n",
                 "plain_js/use.js": "import { renamable } from './def.js';\nexport const value = renamable();\n",
             },
         )
     ],
     indirect=True,
 )
-def test_rename_in_js_without_config_reports_declaration_only(renaming_agent: SerenaAgent) -> None:
+def test_rename_in_js_without_config_reports_the_use_in_the_other_file(renaming_agent: SerenaAgent) -> None:
     result = renaming_agent.get_tool(RenameSymbolTool).apply("renamable", "plain_js/def.js", "renamed")
     use_js = (Path(renaming_agent.get_active_project_or_raise().project_root) / "plain_js/use.js").read_text()
     if "renamed" in use_js:
         pytest.skip("the TypeScript server renamed the use as well; the declaration-only case did not occur")
-    assert "only the declaration was renamed" in result
+    assert "1 other use(s) of 'renamable' were left unchanged" in result
+
+
+@pytest.mark.go
+@pytest.mark.parametrize(
+    "renaming_agent",
+    [(LanguageServerId.GO, {"renamable/f.go": "package renamable\n\nfunc F() int { return 1 }\n\nfunc G() int { return F() }\n"})],
+    indirect=True,
+)
+def test_rename_within_one_file_reports_no_uses_left(renaming_agent: SerenaAgent) -> None:
+    result = renaming_agent.get_tool(RenameSymbolTool).apply("F", "renamable/f.go", "Five")
+    assert "2 changes applied in: renamable/f.go" in result
+    assert "Warning" not in result
+
+
+def _text_edit(start: tuple[int, int], end: tuple[int, int], new_text: str) -> dict:
+    return {
+        "range": {"start": {"line": start[0], "character": start[1]}, "end": {"line": end[0], "character": end[1]}},
+        "newText": new_text,
+    }
+
+
+RENAMABLE_PY = "test_repo/renamable.py"
+renaming_agent_on_one_file = pytest.mark.parametrize(
+    "renaming_agent", [(LanguageServerId.PYTHON, {RENAMABLE_PY: "def f(): return 1\nx = f()\ny = f()  # f\n"})], indirect=True
+)
+
+
+@pytest.mark.python
+@pytest.mark.parametrize(
+    "edits, n_uses_left",
+    [
+        ([_text_edit((0, 0), (3, 0), "def g(): return 1\nx = g()\ny = g()  # f\n")], 0),
+        ([_text_edit((0, 4), (0, 5), "g"), _text_edit((1, 4), (1, 5), "g")], 1),
+        ([_text_edit((0, 4), (0, 5), "g")], 2),
+    ],
+    ids=["one edit of all", "one use left", "declaration only"],
+)
+@renaming_agent_on_one_file
+def test_rename_warns_about_the_uses_no_edit_changes(
+    renaming_agent: SerenaAgent, monkeypatch: pytest.MonkeyPatch, edits: list[dict], n_uses_left: int
+) -> None:
+    uri = (Path(renaming_agent.get_active_project_or_raise().project_root) / RENAMABLE_PY).as_uri()
+    language_server = renaming_agent.get_language_server_manager_or_raise().get_language_server(RENAMABLE_PY)
+    monkeypatch.setattr(language_server, "request_rename_symbol_edit", lambda **_: {"changes": {uri: edits}})
+
+    result = renaming_agent.get_tool(RenameSymbolTool).apply("f", RENAMABLE_PY, "g")
+
+    if n_uses_left:
+        assert f"{n_uses_left} other use(s) of 'f' were left unchanged" in result
+    else:
+        assert "Warning" not in result
+
+
+@pytest.mark.python
+@pytest.mark.parametrize("failing", ["references", "files"])
+@renaming_agent_on_one_file
+def test_rename_is_done_though_its_uses_cannot_be_determined(
+    renaming_agent: SerenaAgent, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    project = renaming_agent.get_active_project_or_raise()
+    language_server = renaming_agent.get_language_server_manager_or_raise().get_language_server(RENAMABLE_PY)
+
+    def fail(*_: object, **__: object) -> None:
+        raise PermissionError
+
+    if failing == "references":
+        monkeypatch.setattr(language_server, "request_references", fail)
+    else:
+        monkeypatch.setattr(project, "read_file", fail)
+    result = renaming_agent.get_tool(RenameSymbolTool).apply("f", RENAMABLE_PY, "g")
+
+    assert result.startswith("Successfully renamed")
+    assert "Warning" not in result
+    assert (Path(project.project_root) / RENAMABLE_PY).read_text() == "def g(): return 1\nx = g()\ny = g()  # f\n"
 
 
 @pytest.mark.go

@@ -1,3 +1,4 @@
+import threading
 from unittest.mock import MagicMock
 
 from solidlsp.ls import SolidLanguageServer
@@ -44,6 +45,7 @@ def test_request_rename_symbol_edit_waits_for_cross_file_references_before_renam
     language_server.server_started = True
     language_server.open_file_buffers = {}
     language_server._next_document_versions = {}
+    language_server._open_file_buffers_lock = threading.Lock()
     language_server._encoding = "utf-8"
     language_server.language_id = "typescript"
     language_server.server = server
