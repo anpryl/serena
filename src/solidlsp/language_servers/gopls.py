@@ -215,17 +215,18 @@ class Gopls(SolidLanguageServer):
         # whenever these are the contents the symbols are requested for.
         with self._open_file_context(relative_file_path, file_buffer=file_data, open_in_ls=False) as fd:
             if not fd.is_open_in_ls:
-                contents = fd.contents
+                contents = fd.contents.encode("utf-8")
                 uri = self._resolve_file_uri(relative_file_path)
 
-                # make gopls read the file again, as it otherwise answers from the version it read last
-                self.server.notify.did_change_watched_files({"changes": [{"uri": uri, "type": FileChangeType.Changed}]})
-                response = self.server.send.document_symbol({"textDocument": {"uri": uri}})
+                # the contents on disk can differ, e.g. by unsaved changes, a different encoding or normalised line endings
+                if fd.abs_path.read_bytes() == contents:
+                    # make gopls read the file again, as it otherwise answers from the version it read last
+                    self.server.notify.did_change_watched_files({"changes": [{"uri": uri, "type": FileChangeType.Changed}]})
+                    response = self.server.send.document_symbol({"textDocument": {"uri": uri}})
 
-                # accept the response only if gopls saw the buffer's contents (which e.g. unsaved changes, a different
-                # encoding, normalised line endings or a concurrent change of the file on disk can prevent)
-                if fd.abs_path.read_bytes() == contents.encode("utf-8"):
-                    return response
+                    # accept the response only if the file did not change on disk during the request
+                    if fd.abs_path.read_bytes() == contents:
+                        return response
 
             return super()._request_raw_document_symbols(relative_file_path, file_data=fd)
 
