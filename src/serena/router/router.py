@@ -54,7 +54,7 @@ class Router:
         Starts the child of the launch folder's project, so that its code-file list exists before the first call.
         The project is trusted without asking for the client's roots: the launch folder lies inside it, as in a
         classic launch with ``--project-from-cwd``. Does nothing when the launch folder is in no project. A failure
-        is logged and never raised: the first call to the project starts the child again.
+        is logged and never raised: the next call to the project that finds the start failed starts the child again.
         """
         if self._launch_root is None:
             return

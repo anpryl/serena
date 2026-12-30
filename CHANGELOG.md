@@ -33,6 +33,8 @@ Status of the `main` branch. Changes prior to the next official version change w
     language servers are stopped or restarted
   - Fix: the default connection prompt made some agents call `initial_instructions` again for every new task in a
     conversation, although the Serena Instructions Manual was still in context (#2293)
+  - Fix: with 40 tool calls waiting, the MCP server read no further message and sent no finished result until a call
+    ended, since the calls used up the threads of the stdio transport
   - Add setting `project_registry` (default `true`). If `false`, Serena neither reads nor writes the `projects` list,
     and `query_project`, `list_queryable_projects` and the project server are unavailable
   - Add setting `read_only_config` (default `false`). If `true`, Serena never writes `serena_config.yml`. Changes it
@@ -50,8 +52,8 @@ Status of the `main` branch. Changes prior to the next official version change w
     launched there. Projects outside Claude Code's working directories run untrusted. The router and its children
     run with `project_registry: false`, `read_only_config: true` and the `tools` interface. Each router writes its
     children's states to `<SERENA_HOME>/follow_cwd/state/<pid>.json` for a status line. A child that answers neither
-    a call within `tool_timeout` nor a ping after it is frozen: it is ended, its calls fail, and the next call starts
-    a new one
+    a call within `tool_timeout` nor two pings after it is frozen: it is ended, its calls fail, and the next call
+    starts a new one. The children use the `tool_timeout` that the router read when it started
   - Add `serena setup claude-code --follow-cwd`, which registers the router in place of an existing user-level
     `serena` server and merges the mode's hooks into `~/.claude/settings.json`
   - Add hooks for the `--follow-cwd` mode: `check-cwd`, `code-guard`, `code-guard-record`, `brief-subagent` and

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import dataclasses
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -10,10 +11,9 @@ from mcp.server.mcpserver import MCPServer as FastMCP
 from mcp_types import NotificationParams
 from sensai.util import logging
 
-from serena.config.serena_config import DEFAULT_TOOL_TIMEOUT
 from serena.mcp import SerenaMCPFactory
 from serena.router.catalog import RouterToolCatalog
-from serena.router.child_pool import AnswerLimits, ChildOptions, ChildPool
+from serena.router.child_pool import ChildOptions, ChildPool
 from serena.router.project_facts import ProjectInspector
 from serena.router.router import Router
 from serena.router.status_file import StatusFile
@@ -67,13 +67,14 @@ class RouterMCPFactory(SerenaMCPFactory):
                 working_directories.invalidate()
 
             mcp_server._lowlevel_server.add_notification_handler("notifications/roots/list_changed", NotificationParams, on_roots_changed)
+            # the children get the router's own timeout, as a configuration they read later may name another one
+            child_options = dataclasses.replace(self._child_options, tool_timeout=self.agent.serena_config.tool_timeout)
             async with (
                 ChildPool(
-                    self._child_options,
+                    child_options,
                     inspector=ProjectInspector(self.agent.serena_config),
                     idle_timeout=self.agent.serena_config.follow_cwd_idle_timeout,
                     status_file=status_file,
-                    answer_limits=AnswerLimits(tool_timeout=self.agent.serena_config.tool_timeout or DEFAULT_TOOL_TIMEOUT),
                 ) as pool,
                 anyio.create_task_group() as eager_starts,
             ):
