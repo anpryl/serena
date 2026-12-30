@@ -1268,6 +1268,8 @@ class SolidLanguageServer(ABC):
 
             abs_path = pathlib.Path(source_file).resolve()
             uri = abs_path.as_uri()
+            if uri in self.open_file_buffers:  # a file of nested folders
+                continue
             language_id = self._get_language_id_for_file(rel_path)
 
             self._signal_expect_indexing()

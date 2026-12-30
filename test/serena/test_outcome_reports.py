@@ -127,6 +127,28 @@ def test_rename_within_one_file_reports_no_uses_left(renaming_agent: SerenaAgent
     assert "Warning" not in result
 
 
+@pytest.mark.typescript
+@pytest.mark.parametrize(
+    "renaming_agent",
+    [
+        (
+            LanguageServerId.TYPESCRIPT,
+            {
+                "renamable.ts": "export function plusOne(n: number) { return n + 1; }\nexport default function fetchAll() { return 1; }\n",
+                "renamable_use.ts": "import load, { plusOne as inc } from './renamable';\nexport const [a, b] = ['😀', inc(load())];\n",
+            },
+        )
+    ],
+    indirect=True,
+)
+@pytest.mark.parametrize("name", ["plusOne", "fetchAll"])
+def test_rename_does_not_warn_about_uses_under_another_name(renaming_agent: SerenaAgent, name: str) -> None:
+    result = renaming_agent.get_tool(RenameSymbolTool).apply(name, "renamable.ts", "renamed")
+
+    assert result.startswith("Successfully renamed")
+    assert "Warning" not in result
+
+
 def _text_edit(start: tuple[int, int], end: tuple[int, int], new_text: str) -> dict:
     return {
         "range": {"start": {"line": start[0], "character": start[1]}, "end": {"line": end[0], "character": end[1]}},

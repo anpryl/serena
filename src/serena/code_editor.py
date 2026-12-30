@@ -594,6 +594,16 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             n_uses_left=n_uses_left,
         ).message()
 
+    def _get_name_at(self, relative_path: str, position: tuple[int, int]) -> str:
+        """
+        :param position: the 0-based line and the column as the language server counts it
+        :return: the name that begins at the position; empty if none does
+        """
+        line, column = position
+        line_text = TextUtils.get_line(self.project.read_file(relative_path), line)
+        name_match = re.compile(r"[\w$]*").match(line_text, TextUtils.utf16_offset_to_codepoint_offset(line_text, column))
+        return name_match[0] if name_match else ""
+
     def _count_uses_left(
         self,
         lang_server: SolidLanguageServer,
@@ -603,7 +613,8 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
         changed_files: tuple[str, ...],
     ) -> int:
         """
-        :return: the number of references to the symbol outside its declaration that the operations do not change. If the
+        :return: the number of references to the symbol outside its declaration that hold its name (not another one, as those
+            behind an import alias do) and that the operations do not change. If the
             operations change the declaration's file only and the language server may not know the uses in the project's other
             files, it is the number of those of the same type that hold the symbol's name.
         """
@@ -613,7 +624,18 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             (location["relativePath"], (location["range"]["start"]["line"], location["range"]["start"]["character"]))
             for location in lang_server.request_references(relative_path, line, column) or []
         } - {(relative_path, (line, column))}
-        n_left = sum(not any(operation.changes_text_at(*reference) for operation in operations) for reference in references)
+        old_name = self._get_name_at(relative_path, (line, column)) or symbol.name
+
+        def is_left(path: str | None, position: tuple[int, int]) -> bool:
+            if any(operation.changes_text_at(path, position) for operation in operations):
+                return False
+            try:
+                return path is None or self._get_name_at(path, position) == old_name
+            except Exception as e:
+                log.warning("Could not read the reference to '%s' at %s:%s", old_name, path, position, exc_info=e)
+                return True
+
+        n_left = sum(is_left(*reference) for reference in references)
 
         # the server for JavaScript often knows the file alone (without a jsconfig.json, or with a tsconfig.json that leaves
         # JavaScript out), so that references within the file prove nothing, except for a name inside another symbol, as such
