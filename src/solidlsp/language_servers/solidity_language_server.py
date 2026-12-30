@@ -362,12 +362,14 @@ class SolidityLanguageServer(SolidLanguageServer):
         # any validation that finishes after this point may satisfy the fallback wait below
         self._validation_completed.clear()
 
+        version = self._get_next_document_version(uri)
+        self._next_document_versions[uri] = version + 2
         self.server.notify.did_open_text_document(
             {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
                 LSPConstants.TEXT_DOCUMENT: {
                     LSPConstants.URI: uri,
                     LSPConstants.LANGUAGE_ID: self.language_id,
-                    LSPConstants.VERSION: 0,
+                    LSPConstants.VERSION: version,
                     LSPConstants.TEXT: contents,
                 }
             }
@@ -377,7 +379,7 @@ class SolidityLanguageServer(SolidLanguageServer):
                 {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
                     LSPConstants.TEXT_DOCUMENT: {
                         LSPConstants.URI: uri,
-                        LSPConstants.VERSION: 1,
+                        LSPConstants.VERSION: version + 1,
                     },
                     LSPConstants.CONTENT_CHANGES: [
                         {

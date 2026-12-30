@@ -607,8 +607,7 @@ class SolidLanguageServer(ABC):
         self.open_file_buffers: dict[str, LSPFileBuffer] = {}
         self._next_document_versions: dict[str, int] = {}
         """
-        maps the URI of a document that was open before to the version with which it is to be opened again; a server that
-        identifies contents by their version (HLS) answers for the earlier contents if a version is used twice
+        maps the URI of a document that was open before to the version with which it is to be opened again
         """
         self.ls_id = ls_id
         """
@@ -1239,7 +1238,7 @@ class SolidLanguageServer(ABC):
                 abs_path=abs_path,
                 uri=uri,
                 encoding=self._encoding,
-                version=0,
+                version=self._get_next_document_version(uri),
                 language_id=language_id,
                 ref_count=1,
                 language_server=self,
@@ -1468,6 +1467,14 @@ class SolidLanguageServer(ABC):
         """
         return self.language_id
 
+    def _get_next_document_version(self, uri: str) -> int:
+        """
+        :return: the version with which the document is to be opened. A server that identifies contents by their version (HLS)
+            answers for earlier contents if a version is used twice. It starts at 2, as some servers' start-up code opens
+            documents with 0 or 1.
+        """
+        return self._next_document_versions.get(uri, 2)
+
     @contextmanager
     def open_file(self, relative_file_path: str, open_in_ls: bool = True) -> Iterator[LSPFileBuffer]:
         """
@@ -1499,7 +1506,7 @@ class SolidLanguageServer(ABC):
 
             fb.ref_count += 1
         else:
-            version = self._next_document_versions.get(uri, 0)
+            version = self._get_next_document_version(uri)
             language_id = self._get_language_id_for_file(relative_file_path)
             fb = LSPFileBuffer(
                 abs_path=absolute_file_path,
