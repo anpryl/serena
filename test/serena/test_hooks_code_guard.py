@@ -73,6 +73,12 @@ class TestDenials:
             "head -n 5 pkg/service.py",
             "cat < app.py",
             "grep -n x app.py | tail -3 && bat app.py",
+            "echo hi\ncat app.py",
+            "echo hi # it's a note\ncat app.py",
+            "cat \\\n  app.py",
+            "awk '{\n  print\n}' app.py",
+            "(X=$(echo a)); cat app.py",
+            "cat > notes.md <<'EOF'\ntext\nEOF\ncat app.py",
         ],
     )
     def test_bash_read_is_denied(self, project: Project, command: str):
@@ -99,6 +105,27 @@ class TestPasses:
     @pytest.mark.parametrize("command", ["grep -rn x .", "rg create_user", "ls -la", "cat config.json", "echo hi"])
     def test_searches_and_other_files_pass(self, project: Project, command: str):
         assert project.bash(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "tail -n 5 log.txt\npython app.py",
+            "tail -n 5 log.txt # it's a note\npython app.py",
+            "X=$(cat log.txt); python app.py",
+            "cat > notes.md <<'EOF'\ncat app.py\nEOF",
+            "ssh host 'bash -s' < app.py",
+        ],
+    )
+    def test_running_or_mentioning_a_code_file_passes(self, project: Project, command: str):
+        assert project.bash(command) is None
+
+    @pytest.mark.parametrize("command", ['cat "$DIR/app.py"', 'cat "`dirname x`/app.py"', 'cat < "$DIR/app.py"'])
+    def test_path_with_an_unexpanded_variable_passes(self, project: Project, command: str):
+        assert project.bash(command) is None
+
+    def test_file_with_a_dollar_sign_in_its_name_is_denied(self, project: Project):
+        (project.root / "$id.py").write_text("x = 1\n")
+        assert _denied(project.bash("cat '$id.py'"))
 
     def test_write_creating_a_file_passes(self, project: Project):
         assert project.bash("cat > new.py <<EOF\nx = 1\nEOF") is None

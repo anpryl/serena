@@ -301,8 +301,14 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
         Parsing is best-effort: an unparsable command line (e.g. one with unbalanced quotes) is split at whitespace.
         """
 
-        _CONTROL_OPERATORS = frozenset(("&&", "||", ";", ";;", "|", "|&", "&", "(", ")"))
+        CONTROL_OPERATORS = frozenset(("&&", "||", ";", ";;", "|", "|&", "&", "(", ")", "\n"))
         _REDIRECTION_OPERATORS = frozenset((">", ">>", ">|", ">&", "&>", "&>>", "<", "<<", "<<<", "<&", "<>"))
+        _OPERATOR_CHARACTERS = "();<>|&\n"
+        _OPERATOR_PATTERN = re.compile(
+            "|".join(
+                re.escape(operator) for operator in sorted(CONTROL_OPERATORS | _REDIRECTION_OPERATORS, key=lambda operator: -len(operator))
+            )
+        )
         _PREFIX_COMMANDS = frozenset(("command", "env", "exec"))
         _ENV_ASSIGNMENT_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
         _HEREDOC_PATTERN = re.compile(r"(?<!<)<<(?P<dash>-?)[ \t]*(?P<quote>['\"]?)\\?(?P<delimiter>[\w.-]+)(?P=quote)")
@@ -319,7 +325,9 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
 
         def __init__(self, command_line: str):
             self.invocations: list[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Invocation] = []
-            for segment in self._split_into_simple_commands(self._tokenize(self._remove_heredoc_bodies(command_line))):
+            self.tokens = self._tokenize(self._remove_heredoc_bodies(command_line))
+            """the words and operators of the command line, a line break being an operator"""
+            for segment in self._split_into_simple_commands(self.tokens):
                 invocation = self._create_invocation(segment)
                 if invocation is not None:
                     self.invocations.append(invocation)
@@ -351,14 +359,27 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
                     result.append(";")
             return "\n".join(result)
 
-        @staticmethod
-        def _tokenize(command_line: str) -> list[str]:
-            lexer = shlex.shlex(command_line, posix=True, punctuation_chars=True)
+        @classmethod
+        def _tokenize(cls, command_line: str) -> list[str]:
+            # join continued lines, and double the other line breaks, as shlex drops a comment along with the one that ends it
+            command_line = command_line.replace("\\\n", "").replace("\n", "\n\n")
+
+            lexer = shlex.shlex(command_line, posix=True, punctuation_chars=cls._OPERATOR_CHARACTERS)
+            lexer.whitespace = " \t\r"
             lexer.whitespace_split = True
             try:
-                return list(lexer)
+                words = list(lexer)
             except ValueError:
-                return command_line.split()
+                return re.findall(r"\n|\S+", command_line)
+
+            # separate adjacent operators, which shlex returns as one word, e.g. ``);``
+            tokens: list[str] = []
+            for word in words:
+                if word and set(word) <= set(cls._OPERATOR_CHARACTERS):
+                    tokens.extend(cls._OPERATOR_PATTERN.findall(word))
+                else:
+                    tokens.append(word)
+            return tokens
 
         @classmethod
         def _split_into_simple_commands(cls, tokens: list[str]) -> list[list[str]]:
@@ -367,7 +388,7 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
             for token in tokens:
                 if skip_next:
                     skip_next = False
-                elif token in cls._CONTROL_OPERATORS:
+                elif token in cls.CONTROL_OPERATORS:
                     segments.append([])
                 elif token in cls._REDIRECTION_OPERATORS:
                     # the redirection target is not an argument of the invoked program

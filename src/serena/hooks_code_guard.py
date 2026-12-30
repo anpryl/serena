@@ -13,7 +13,7 @@ import hashlib
 import os
 import re
 from collections.abc import Iterable, Iterator
-from itertools import pairwise
+from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +94,7 @@ class CodeFileGuardHook(PreToolUseHook):
 
     _SHELL_WRITE_OPERATORS = frozenset((">", ">>", ">|", "&>", "&>>"))
     _SHELL_READ_OPERATOR = "<"
+    _SHELL_EXPANSION_CHARACTERS = frozenset("$`")
 
     _READ_ADVICE = (
         "Serena has not covered {files} yet. Read code with Serena's tools instead of {tool}:"
@@ -120,7 +121,8 @@ class CodeFileGuardHook(PreToolUseHook):
         """:return: the operands the command reads, and those it writes (some are not files; the caller filters)"""
         reads: list[str] = []
         writes: list[str] = []
-        for invocation in ShellCommandLine(command).invocations:
+        command_line = ShellCommandLine(command)
+        for invocation in command_line.invocations:
             program = invocation.program
             if program == "tee":
                 writes.extend(invocation.get_operands())
@@ -129,12 +131,16 @@ class CodeFileGuardHook(PreToolUseHook):
                     reads.extend(invocation.get_operands())
                 else:
                     writes.extend(invocation.get_operands())
-        tokens = ShellCommandLine._tokenize(command)
-        for operator, target in pairwise(tokens):
-            if operator in self._SHELL_WRITE_OPERATORS:
-                writes.append(target)
-            elif operator == self._SHELL_READ_OPERATOR:
-                reads.append(target)
+
+        # collect the redirection targets; input shows a file only to a reading program, others run or process it (``bash < x.sh``)
+        for _, group in groupby(command_line.tokens, key=ShellCommandLine.CONTROL_OPERATORS.__contains__):
+            words = list(group)
+            has_reader = not PreToolUseRemindAboutSymbolicToolsHook._READ_SHELL_COMMANDS.isdisjoint(words)
+            for operator, target in pairwise(words):
+                if operator in self._SHELL_WRITE_OPERATORS:
+                    writes.append(target)
+                elif operator == self._SHELL_READ_OPERATOR and has_reader:
+                    reads.append(target)
         return reads, writes
 
     def _extensions_of(self, root: str) -> frozenset[str]:
@@ -154,14 +160,18 @@ class CodeFileGuardHook(PreToolUseHook):
         return root is not None and suffix in self._extensions_of(root)
 
     def _candidates(self, operands: Iterable[str], must_exist: bool) -> list[str]:
-        """:return: the canonical paths of the operands which are code files (existing ones, if ``must_exist``)"""
+        """
+        :return: the canonical paths of the operands which are code files (existing ones, if ``must_exist``).
+            An operand with a shell expansion counts only if a file has that literal name, as its real path is unknown.
+        """
         paths: list[str] = []
         for operand in operands:
             operand = operand.strip()
             if not operand or operand == "-":
                 continue
             path = _canonical(os.path.join(self._cwd, os.path.expanduser(operand)))
-            if must_exist and not os.path.isfile(path):
+            is_expansion = not self._SHELL_EXPANSION_CHARACTERS.isdisjoint(operand)
+            if (must_exist or is_expansion) and not os.path.isfile(path):
                 continue
             if self._is_code_file(path):
                 paths.append(path)

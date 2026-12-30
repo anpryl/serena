@@ -108,6 +108,9 @@ Status of the `main` branch. Changes prior to the next official version change w
 * Hooks:
   - Fix: `remind` interpreted the body of a heredoc as part of the shell command, so writing a file with
     `cat > notes.md <<EOF` could be denied as a code read if the text mentioned a source file
+  - Fix: `remind` and `code-guard` did not end a command at a line break or at adjacent operators such as `);`,
+    so a script run after `tail log` was denied as a read, and a `cat` after another command was missed
+  - Fix: `code-guard` denied running a script by `bash < script.sh`, and paths with an unexpanded variable
 
 * Dashboard:
   - Show REPL function usage below tool usage when using the REPL interface, including facade methods
