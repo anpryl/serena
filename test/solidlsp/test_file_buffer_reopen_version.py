@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from solidlsp.ls import LSPFileBuffer
+from solidlsp.ls import LSPFileBuffer, SolidLanguageServer
 
 
 def _buffer(tmp_path, notify: MagicMock) -> LSPFileBuffer:
@@ -112,16 +112,43 @@ def test_a_file_replaced_by_one_that_is_not_newer_reaches_the_language_server(tm
     assert buffer.contents == "x = 2\n"
 
 
-def test_an_edit_sent_as_a_range_is_not_sent_again_after_saving(tmp_path) -> None:
+def test_the_language_server_has_the_buffers_text_after_each_edit(tmp_path) -> None:
     notify = MagicMock()
     buffer = _buffer(tmp_path, notify)
-    change = {"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 5}}, "text": "2"}
+    language_server = buffer.language_server
+    language_server.open_file_buffers = {buffer.uri: buffer}
+    language_server._resolve_file_uri.return_value = buffer.uri
 
-    buffer.apply_change("x = 2\n", change)
-    buffer.abs_path.write_text("x = 2\n", encoding="utf-8")
-    _bump_mtime(buffer.abs_path)
-    buffer.ensure_open_in_ls()
+    def text_in_language_server() -> str:
+        change = notify.did_change_text_document.call_args.args[0]["contentChanges"][-1]
+        assert "range" not in change
+        return change["text"]
 
-    notify.did_change_text_document.assert_called_once()
-    assert notify.did_change_text_document.call_args.args[0]["contentChanges"] == [change]
-    assert buffer.version == 1
+    # an insertion below a last line without a line break, which adds that line break, into a file changed since it was opened
+    buffer.abs_path.write_text("# other\nx = 1", encoding="utf-8")
+    SolidLanguageServer.insert_text_at_position(language_server, "main.py", 2, 0, "y = 2\n")
+    assert buffer.contents == text_in_language_server() == "# other\nx = 1\ny = 2\n"
+
+    SolidLanguageServer.delete_text_between_positions(language_server, "main.py", {"line": 0, "character": 0}, {"line": 1, "character": 0})
+    assert buffer.contents == text_in_language_server() == "x = 1\ny = 2\n"
+
+
+def test_a_file_that_could_not_be_read_is_read_again(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    buffer.abs_path.write_text("x = 200\n", encoding="utf-8")
+
+    with monkeypatch.context() as failing:
+        failing.setattr("solidlsp.ls.FileUtils.read_file", MagicMock(side_effect=PermissionError))
+        with pytest.raises(PermissionError):
+            _ = buffer.contents
+
+    assert buffer.contents == "x = 200\n"
+
+
+def test_unsaved_contents_survive_a_change_of_permissions(tmp_path) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+
+    buffer.contents = "x = 2\n"
+    buffer.abs_path.chmod(0o600)
+
+    assert buffer.contents == "x = 2\n"
