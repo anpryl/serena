@@ -666,6 +666,7 @@ class LspApi(FacadeApi):
         :param exclude_kinds: (optional) list of LSP symbol kinds (integers, i.e. values of `SymbolKind`) to exclude.
         :return: the types related to the given type in the requested direction
         """
+        self._get_project().validate_relative_path(relative_path)
         self._get_project().ls_sync_file_system_changes()
 
         symbol_retriever = self._create_symbol_retriever()

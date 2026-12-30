@@ -129,12 +129,12 @@ class FilenameMatcher:
         cached = self._shebang_verdicts.get(path)
         if cached is not None and cached[0] == mtime:
             return cached[1]
-        verdict = self._shebang_interpreter_of(path) in self._shebang_interpreters
+        verdict = self.read_shebang_interpreter(path) in self._shebang_interpreters
         self._shebang_verdicts[path] = (mtime, verdict)
         return verdict
 
     @classmethod
-    def _shebang_interpreter_of(cls, fn: str) -> str | None:
+    def read_shebang_interpreter(cls, fn: str) -> str | None:
         """The interpreter a file's shebang line names, versionless (`python3.12` -> `python`), or None without one."""
         try:
             with open(fn, "rb") as f:

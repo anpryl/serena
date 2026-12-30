@@ -117,6 +117,38 @@ def test_file_saved_during_the_request_does_not_change_the_symbols_of_its_earlie
 
 
 @pytest.mark.msl
+def test_file_saved_and_restored_during_the_request_has_the_symbols_of_the_restored_contents(tmp_path: Path) -> None:
+    source = tmp_path / "a.mrc"
+    original, saved = "alias original { echo -a 1 }\n", "\n\nalias saved { echo -a 2 }\n"
+    source.write_text(original, encoding="utf-8")
+
+    def write(contents: str) -> None:
+        modification_time = source.stat().st_mtime + 10
+        source.write_text(contents, encoding="utf-8")
+        os.utime(source, (modification_time, modification_time))
+
+    with start_ls_context(LanguageServerId.MSL, repo_path=str(tmp_path)) as ls:
+        # the language server learns the saved contents, and the original ones are back when it has answered
+        request, can_open = ls.server.send.document_symbol, ls.can_open_in_ls
+
+        def request_then_restore(params: Any) -> Any:
+            response = request(params)
+            write(original)
+            return response
+
+        def save_then_open(file_buffer: LSPFileBuffer) -> bool:
+            write(saved)
+            return can_open(file_buffer)
+
+        with patch.object(ls.server.send, "document_symbol", request_then_restore), patch.object(ls, "can_open_in_ls", save_then_open):
+            ls.request_document_symbols("a.mrc")
+
+        (symbol,) = ls.request_document_symbols("a.mrc").root_symbols
+        assert symbol["name"] == "original"
+        assert symbol["body"].get_text() == original.strip()
+
+
+@pytest.mark.msl
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows accepts both path separators")
 def test_windows_path_separators_share_document_symbols(tmp_path: Path) -> None:
     """Changing path separators reuses symbols without reopening the document in the language server."""

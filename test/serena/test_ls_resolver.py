@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -81,3 +82,19 @@ def test_a_script_without_an_extension_is_served_by_the_server_of_its_shebang_li
     assert resolver.resolve(str(tmp_path / "check")) == LanguageServerId.PYTHON
     assert resolver.resolve("LICENSE") is None
     assert resolver.resolve("notes.txt") is None
+
+
+def test_a_replaced_script_is_served_by_the_server_of_its_present_shebang_line(tmp_path: Path) -> None:
+    script = tmp_path / "deploy"
+    script.write_text("#!/usr/bin/env bash\n")
+    resolver = LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig(), project_root=str(tmp_path))
+    assert resolver.resolve("deploy") == LanguageServerId.BASH
+
+    # a replacement that keeps the modification time, as `cp -p` and `rsync -t` do
+    modification_time = script.stat().st_mtime_ns
+    replacement = tmp_path / "replacement"
+    replacement.write_text("#!/usr/bin/env python3\n")
+    os.utime(replacement, ns=(modification_time, modification_time))
+    replacement.replace(script)
+
+    assert resolver.resolve("deploy") == LanguageServerId.PYTHON

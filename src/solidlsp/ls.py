@@ -238,6 +238,14 @@ class LSPFileBuffer:
             self._content_hash = hashlib.md5(self.contents.encode(self.encoding)).hexdigest()
         return self._content_hash
 
+    def revision(self) -> tuple[str, tuple[int, ...]]:
+        """
+        :return: a value that stays equal only while neither the contents nor the file on disk are written to, not even with
+            the contents they had before
+        """
+        status = self.abs_path.stat()
+        return self.content_hash, (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
+
     def split_lines(self) -> list[str]:
         """Splits the contents of the file into lines."""
         return self.contents.split("\n")
@@ -388,7 +396,7 @@ class SolidLanguageServer(ABC):
     """
 
     CACHE_FOLDER_NAME = "cache"
-    RAW_DOCUMENT_SYMBOLS_CACHE_VERSION = 1
+    RAW_DOCUMENT_SYMBOLS_CACHE_VERSION = 2
     """
     global version identifier for raw symbol caches; an LS-specific version is defined separately and combined with this.
     This should be incremented whenever there is a change in the way raw document symbols are stored.
@@ -2027,7 +2035,8 @@ class SolidLanguageServer(ABC):
         """
         with self._open_file_context(relative_file_path, file_buffer=file_data, open_in_ls=False) as fd:
             # check for cached result
-            content_hash = fd.content_hash
+            revision = fd.revision()
+            content_hash, _ = revision
             response = self._raw_document_symbols_cache.get_value(relative_file_path, content_hash)
             if response is not None:
                 return response
@@ -2038,8 +2047,8 @@ class SolidLanguageServer(ABC):
             # Only cache non-empty results. An empty or None response can occur when the language server
             # has not yet finished indexing or building the project (e.g. Lean 4 before `lake build`),
             # and caching it would permanently serve stale data even after the project is ready.
-            # If the contents changed during the request, it is unknown which of them the response describes.
-            if response and fd.content_hash == content_hash:
+            # If the file was written to during the request, it is unknown which contents the response describes.
+            if response and fd.revision() == revision:
                 self._raw_document_symbols_cache.put(relative_file_path, content_hash, response)
 
             return response
@@ -2106,7 +2115,8 @@ class SolidLanguageServer(ABC):
         """
         with self._open_file_context(relative_file_path, file_buffer, open_in_ls=False) as file_data:
             # check if the desired result is cached
-            content_hash = file_data.content_hash
+            revision = file_data.revision()
+            content_hash, _ = revision
             document_symbols = self._document_symbols_cache.get_value(relative_file_path, content_hash)
             if document_symbols is not None:
                 return document_symbols
@@ -2115,8 +2125,8 @@ class SolidLanguageServer(ABC):
             document_symbols = self._build_document_symbols_from_raw_symbols(relative_file_path, file_buffer=file_data)
 
             # update cache (only cache non-empty results to avoid permanently caching unindexed responses,
-            # and only if the contents, from which the symbol bodies are taken, did not change in the meantime)
-            if document_symbols.root_symbols and file_data.content_hash == content_hash:
+            # and only if the file, from which the symbol bodies are taken, was not written to in the meantime)
+            if document_symbols.root_symbols and file_data.revision() == revision:
                 self._document_symbols_cache.put(relative_file_path, content_hash, document_symbols)
 
             return document_symbols
