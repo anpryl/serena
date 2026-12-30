@@ -1,5 +1,6 @@
 import re
 import signal
+import threading
 import time
 from collections.abc import Callable
 
@@ -93,6 +94,21 @@ class TestBoundedRegexMatching:
         with pytest.raises(ValueError, match="time limit"):
             search_text(self.RUNAWAY, content=self.CONTENT)
         assert len(search_text(r"^func", content=self.CONTENT)) == 1
+
+    def test_failed_start_does_not_affect_the_next_match(self):
+        def fail(_: object) -> None:
+            raise RuntimeError("can't start new thread")
+
+        # an aborted expression ends the matching process, so that the next one has to start it
+        with pytest.raises(ValueError, match="time limit"):
+            search_text(self.RUNAWAY, content=self.CONTENT)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(threading.Timer, "start", fail)
+            with pytest.raises(RuntimeError):
+                search_text("a", content="a")
+        assert len(search_text("b", content="b b")) == 2
+        replacer = ContentReplacer("regex", allow_multiple_occurrences=False)
+        assert replacer.replace("keep\nfoo = 1\nkeep\n", r"foo = \d", "foo = 2") == "keep\nfoo = 2\nkeep\n"
 
     @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs an interval timer")
     def test_interrupted_match_does_not_affect_the_next_one(self):

@@ -78,59 +78,52 @@ class _WorkerProcess:
         self._process: subprocess.Popen[bytes] | None = None
 
     def _start(self) -> subprocess.Popen[bytes]:
-        process = self._process = subprocess.Popen(
+        return subprocess.Popen(
             [sys.executable, "-I", "-S", regex_worker.__file__],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             creationflags=subprocess_kwargs().get("creationflags", 0),
         )
-        try:
-            self._exchange(process, None, self._START_LIMIT_SECONDS)
-        except TimeoutError as e:
-            raise RegexMatchingError("The process that matches regular expressions did not start") from e
-        return process
 
-    def _stop(self) -> None:
-        process, self._process = self._process, None
-        if process is not None:
-            process.kill()
-            process.communicate()
+    @staticmethod
+    def _stop(process: subprocess.Popen[bytes]) -> None:
+        process.kill()
+        process.communicate()
 
-    def _exchange(self, process: subprocess.Popen[bytes], request: Any, time_limit: float) -> Any:
+    @staticmethod
+    def _exchange(process: subprocess.Popen[bytes], request: Any, time_limit: float) -> Any:
         """
-        Sends a request, if any, and waits for the response. The process is kept only if the exchange was completed in time,
-        because it would otherwise answer the next request with the response to this one.
+        Sends a request, if any, and waits for the response.
 
-        :raises TimeoutError: if the time limit was exceeded
+        :raises TimeoutError: if the time limit was exceeded, in which case the process was ended
         """
         assert process.stdin is not None and process.stdout is not None
         is_expired = threading.Event()
-        is_complete = False
 
         def expire() -> None:
             is_expired.set()
             process.kill()
 
+        response = None
         timer = threading.Timer(time_limit, expire)
         timer.daemon = True
-        timer.start()
         try:
+            timer.start()
             if request is not None:
                 pickle.dump(request, process.stdin)
                 process.stdin.flush()
             response = pickle.load(process.stdout)
-            is_complete = True
-            return response
         except (EOFError, OSError, pickle.UnpicklingError) as e:
-            if is_expired.is_set():
-                raise TimeoutError from e
-            raise RegexMatchingError(f"The process that matches regular expressions ended unexpectedly: {e!r}") from e
+            if not is_expired.is_set():
+                raise RegexMatchingError(f"The process that matches regular expressions ended unexpectedly: {e!r}") from e
         finally:
             timer.cancel()
-            timer.join()
-            if is_expired.is_set() or not is_complete:
-                self._stop()
+            if timer.is_alive():
+                timer.join()
+        if is_expired.is_set():
+            raise TimeoutError
+        return response
 
     def find_matches(self, *arguments: Any, time_limit: float) -> list[tuple[tuple[tuple[int, int], ...], bool]]:
         """
@@ -141,10 +134,25 @@ class _WorkerProcess:
         :raises TimeoutError: if the time limit was exceeded
         """
         with self._lock:
-            process = self._process
-            if process is None or process.poll() is not None:
-                process = self._start()
-            is_success, result = self._exchange(process, (time_limit, arguments), time_limit)
+            # own the process until it has answered this request: after an exchange that was cut short, it would answer the
+            # next request with the response to this one
+            process, self._process = self._process, None
+            try:
+                if process is not None and process.poll() is not None:
+                    self._stop(process)
+                    process = None
+                if process is None:
+                    process = self._start()
+                    try:
+                        self._exchange(process, None, self._START_LIMIT_SECONDS)
+                    except TimeoutError as e:
+                        raise RegexMatchingError("The process that matches regular expressions did not start") from e
+                is_success, result = self._exchange(process, (time_limit, arguments), time_limit)
+            except BaseException:
+                if process is not None:
+                    self._stop(process)
+                raise
+            self._process = process
         if not is_success:
             raise result
         return result
