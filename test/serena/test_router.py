@@ -25,7 +25,7 @@ from mcp_types import CallToolResult, ErrorData, ListRootsResult, Root
 
 from serena.config.serena_config import SerenaConfig
 from serena.router.call_target import CallTarget
-from serena.router.child_pool import ChildOptions, ChildPool
+from serena.router.child_pool import AnswerLimits, ChildFailedError, ChildOptions, ChildPool, ChildReply
 from serena.router.project_facts import CodeFileList, ProjectInspector
 from serena.router.router import Router
 from serena.router.status_file import StatusFile
@@ -805,6 +805,86 @@ class TestLifecycle:
 
         assert bool(during[harness.main]) and bool(during[harness.nested]) and not during[harness.other]
         assert not any(after.values())
+
+
+class TestFrozenChild:
+    LIMITS = AnswerLimits(tool_timeout=6, grace=1, ping_timeout=3)
+    """limits that leave a child about 10 seconds to start"""
+
+    @staticmethod
+    def _target(root: Path) -> CallTarget:
+        return CallTarget(root=root, caller_dir=root)
+
+    @staticmethod
+    def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, context: str, scenario: Callable[[ChildPool, Path], Awaitable[T]]) -> T:
+        harness = RouterHarness(tmp_path)
+        monkeypatch.setenv("SERENA_HOME", str(harness.home))
+
+        async def main() -> T:
+            async with ChildPool(ChildOptions(context=context), answer_limits=TestFrozenChild.LIMITS) as pool:
+                return await asyncio.wait_for(scenario(pool, harness.main), timeout=60)
+
+        return asyncio.run(main())
+
+    def test_every_call_of_a_frozen_child_fails_its_processes_end_and_the_next_call_starts_a_new_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def scenario(pool: ChildPool, root: Path) -> tuple[list[Any], list[psutil.Process], ChildReply]:
+            await pool.forward(self._target(root), "find_symbol", {"name_path_pattern": "main_only"})
+            (pid,) = _child_pids(str(root))
+            child = psutil.Process(pid)
+            processes = [child, *child.children(recursive=True)]
+            child.suspend()
+
+            # the content of the second call is larger than a pipe's buffer
+            calls = [("list_memories", {}), ("write_memory", {"memory_name": "large", "content": "x" * 2**18}), ("list_memories", {})]
+            failures = await asyncio.gather(
+                *(pool.forward(self._target(root), tool, arguments) for tool, arguments in calls), return_exceptions=True
+            )
+            _, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=10)
+            return failures, alive, await pool.forward(self._target(root), "list_memories", {})
+
+        failures, alive, reply = self._run(tmp_path, monkeypatch, "claude-code", scenario)
+
+        assert [type(failure) for failure in failures] == [ChildFailedError] * 3
+        assert all("frozen" in str(failure) for failure in failures)
+        assert alive == []
+        assert not reply.result.is_error
+
+    def test_a_child_that_freezes_while_it_starts_fails_the_call(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def scenario(pool: ChildPool, root: Path) -> tuple[Any, bool]:
+            call = asyncio.create_task(pool.forward(self._target(root), "list_memories", {}))
+            for _ in range(500):
+                if pids := _child_pids(str(root)):
+                    break
+                await asyncio.sleep(0.01)
+            psutil.Process(pids.pop()).suspend()
+            (failure,) = await asyncio.gather(call, return_exceptions=True)
+            return failure, await _gone(root)
+
+        failure, gone = self._run(tmp_path, monkeypatch, "claude-code", scenario)
+
+        assert isinstance(failure, ChildFailedError) and "frozen" in str(failure)
+        assert gone
+
+    def test_a_busy_child_keeps_running_and_answers_the_call_over_the_limit_and_the_one_queued_behind_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def scenario(pool: ChildPool, root: Path) -> tuple[list[ChildReply], bool]:
+            await pool.forward(self._target(root), "list_memories", {})
+            before = _child_pids(str(root))
+            slow_command = f'"{sys.executable}" -c "import time; time.sleep(12); print(\'slept\')"'
+            replies = await asyncio.gather(
+                pool.forward(self._target(root), "execute_shell_command", {"command": slow_command}),
+                pool.forward(self._target(root), "list_memories", {}),
+            )
+            return list(replies), _child_pids(str(root)) == before
+
+        (slow, queued), same_child = self._run(tmp_path, monkeypatch, "desktop-app", scenario)
+
+        assert not slow.result.is_error and "slept" in RouterHarness.text(slow.result)
+        assert not queued.result.is_error
+        assert same_child
 
 
 class TestEagerStart:

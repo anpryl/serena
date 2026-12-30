@@ -10,9 +10,10 @@ from mcp.server.mcpserver import MCPServer as FastMCP
 from mcp_types import NotificationParams
 from sensai.util import logging
 
+from serena.config.serena_config import DEFAULT_TOOL_TIMEOUT
 from serena.mcp import SerenaMCPFactory
 from serena.router.catalog import RouterToolCatalog
-from serena.router.child_pool import ChildOptions, ChildPool
+from serena.router.child_pool import AnswerLimits, ChildOptions, ChildPool
 from serena.router.project_facts import ProjectInspector
 from serena.router.router import Router
 from serena.router.status_file import StatusFile
@@ -72,6 +73,7 @@ class RouterMCPFactory(SerenaMCPFactory):
                     inspector=ProjectInspector(self.agent.serena_config),
                     idle_timeout=self.agent.serena_config.follow_cwd_idle_timeout,
                     status_file=status_file,
+                    answer_limits=AnswerLimits(tool_timeout=self.agent.serena_config.tool_timeout or DEFAULT_TOOL_TIMEOUT),
                 ) as pool,
                 anyio.create_task_group() as eager_starts,
             ):

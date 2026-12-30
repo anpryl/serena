@@ -49,7 +49,9 @@ Status of the `main` branch. Changes prior to the next official version change w
     call goes to a child Serena started on the project root of that folder, so it behaves as in a Serena freshly
     launched there. Projects outside Claude Code's working directories run untrusted. The router and its children
     run with `project_registry: false`, `read_only_config: true` and the `tools` interface. Each router writes its
-    children's states to `<SERENA_HOME>/follow_cwd/state/<pid>.json` for a status line
+    children's states to `<SERENA_HOME>/follow_cwd/state/<pid>.json` for a status line. A child that answers neither
+    a call within `tool_timeout` nor a ping after it is frozen: it is ended, its calls fail, and the next call starts
+    a new one
   - Add `serena setup claude-code --follow-cwd`, which registers the router in place of an existing user-level
     `serena` server and merges the mode's hooks into `~/.claude/settings.json`
   - Add hooks for the `--follow-cwd` mode: `check-cwd`, `code-guard`, `code-guard-record`, `brief-subagent` and
