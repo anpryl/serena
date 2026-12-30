@@ -12,7 +12,7 @@ from typing import Any, Generic, Self, TypeVar, cast
 
 from serena.jetbrains.jetbrains_plugin_client import JetBrainsPluginClient, ServerNotFoundError
 from serena.outcome_reports import RenameOutcome
-from serena.symbol import JetBrainsSymbol, LanguageServerSymbol, LanguageServerSymbolRetriever, PositionInFile, Symbol
+from serena.symbol import NAME_PATH_SEP, JetBrainsSymbol, LanguageServerSymbol, LanguageServerSymbolRetriever, PositionInFile, Symbol
 from solidlsp import SolidLanguageServer, ls_types
 from solidlsp.ls import LSPFileBuffer
 from solidlsp.ls_utils import PathUtils, TextStepper, TextUtils
@@ -463,6 +463,14 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             """
             return 1
 
+        def changes_text_at(self, relative_path: str | None, position: tuple[int, int]) -> bool:
+            """
+            :param relative_path: the file, relative to the project root, or None for a file outside the project
+            :param position: a line and column in the file before the operation
+            :return: whether the operation replaces the text at the position
+            """
+            return False
+
     class EditOperationFileTextEdits(EditOperation):
         def __init__(self, code_editor: "LanguageServerCodeEditor", file_uri: str, text_edits: list[ls_types.TextEdit]):
             self._code_editor = code_editor
@@ -476,6 +484,14 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
         @property
         def num_changes(self) -> int:
             return len(self._text_edits)
+
+        def changes_text_at(self, relative_path: str | None, position: tuple[int, int]) -> bool:
+            return relative_path == self._relative_path and any(
+                (edit["range"]["start"]["line"], edit["range"]["start"]["character"])
+                <= position
+                < (edit["range"]["end"]["line"], edit["range"]["end"]["character"])
+                for edit in self._text_edits
+            )
 
         def apply(self) -> None:
             with self._code_editor.edited_file_context(self._relative_path) as edited_file:
@@ -518,18 +534,6 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
 
         return operations
 
-    def _apply_workspace_edit(self, workspace_edit: ls_types.WorkspaceEdit) -> list[EditOperation]:
-        """
-        Applies a WorkspaceEdit
-
-        :param workspace_edit: the edit to apply
-        :return: the edit operations applied
-        """
-        operations = self._workspace_edit_to_edit_operations(workspace_edit)
-        for operation in operations:
-            operation.apply()
-        return operations
-
     def rename_symbol(self, name_path: str, relative_path: str, new_name: str) -> str:
         """
         Renames a symbol, file, or directory throughout the codebase.
@@ -556,7 +560,7 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
                 f"Language server for {lang_server.language_id} returned no rename edits for symbol '{name_path}'. "
                 f"The symbol might not support renaming."
             )
-        operations = self._apply_workspace_edit(rename_result)
+        operations = self._workspace_edit_to_edit_operations(rename_result)
         num_changes = sum(operation.num_changes for operation in operations)
 
         if num_changes == 0:
@@ -565,42 +569,62 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
             )
 
         changed_files = tuple(dict.fromkeys(path for operation in operations for path in operation.changed_relative_paths))
-        n_other_uses = self._count_other_uses(lang_server, relative_path, symbol) if changed_files == (relative_path,) else 0
+
+        # count the uses that stay as they are, before the edit moves them; not knowing them is no reason not to rename
+        try:
+            n_uses_left = self._count_uses_left(lang_server, relative_path, symbol, operations, changed_files)
+        except Exception as e:
+            log.warning("Could not determine the uses that the rename of '%s' leaves", name_path, exc_info=e)
+            n_uses_left = 0
+
+        for operation in operations:
+            operation.apply()
         return RenameOutcome(
             name_path=name_path,
             new_name=new_name,
             changed_files=changed_files,
             n_changes=num_changes,
-            declaration_file=relative_path,
-            n_other_uses=n_other_uses,
+            n_uses_left=n_uses_left,
         ).message()
 
-    def _count_other_uses(self, lang_server: SolidLanguageServer, relative_path: str, symbol: LanguageServerSymbol) -> int:
+    def _count_uses_left(
+        self,
+        lang_server: SolidLanguageServer,
+        relative_path: str,
+        symbol: LanguageServerSymbol,
+        operations: list[EditOperation],
+        changed_files: tuple[str, ...],
+    ) -> int:
         """
-        :return: the number of references to the symbol outside its declaration that the language server reports on lines
-            that hold the symbol's (former) name; if it reports no references at all, the number of other source files of the
-            same type in which the name occurs as a word (a server that does not know the project's other files reports none)
+        :return: the number of references to the symbol outside its declaration that the operations do not change. If the
+            operations change the declaration's file only and the language server may not know the uses in the project's other
+            files, it is the number of those of the same type that hold the symbol's name.
         """
         line, column = symbol.location.line, symbol.location.column
         assert line is not None and column is not None
-        word = re.compile(rf"\b{re.escape(symbol.name)}\b")
-        n_references, n_not_renamed = 0, 0
-        for location in lang_server.request_references(relative_path, line, column) or []:
-            path, start = location["relativePath"], location["range"]["start"]
-            if path == relative_path and (start["line"], start["character"]) == (line, column):
-                continue
-            n_references += 1
-            if path is None or word.search(self.project.read_file(path).split("\n")[start["line"]]):
-                n_not_renamed += 1
-        if n_references > 0:
-            return n_not_renamed
-        count = 0
-        suffix = os.path.splitext(relative_path)[1]
-        for source_file in self.project.gather_source_files():
-            other = source_file.rel_path
-            if other != relative_path and other.endswith(suffix) and word.search(self.project.read_file(other)):
-                count += 1
-        return count
+        references = {
+            (location["relativePath"], (location["range"]["start"]["line"], location["range"]["start"]["character"]))
+            for location in lang_server.request_references(relative_path, line, column) or []
+        } - {(relative_path, (line, column))}
+        n_left = sum(not any(operation.changes_text_at(*reference) for operation in operations) for reference in references)
+
+        # the server for JavaScript often knows the file alone (without a jsconfig.json, or with a tsconfig.json that leaves
+        # JavaScript out), so that references within the file prove nothing, except for a name inside another symbol, as such
+        # names often belong to several symbols
+        path_suffix = os.path.splitext(relative_path)[1]
+        if path_suffix in (".js", ".jsx", ".mjs", ".cjs") and NAME_PATH_SEP not in symbol.get_name_path():
+            knows_uses = any(path != relative_path for path, _ in references)
+        else:
+            knows_uses = len(references) > 0
+        if n_left > 0 or knows_uses or changed_files != (relative_path,):
+            return n_left
+
+        name = re.compile(rf"(?<![\w$]){re.escape(symbol.name)}(?![\w$])")
+        other_files = (source_file.rel_path for source_file in self.project.gather_source_files())
+        return sum(
+            path != relative_path and path.endswith(path_suffix) and name.search(self.project.read_file(path)) is not None
+            for path in other_files
+        )
 
 
 class JetBrainsCodeEditor(CodeEditor[JetBrainsSymbol]):

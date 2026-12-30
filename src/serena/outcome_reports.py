@@ -16,29 +16,21 @@ class RenameOutcome:
     changed_files: tuple[str, ...]
     """the files touched by the rename, relative to the project root"""
     n_changes: int
-    """the number of edit operations applied"""
-    declaration_file: str
-    """the file that declares the renamed symbol, relative to the project root"""
-    n_other_uses: int
-    """the number of uses of the symbol outside its declaration (references the language server reports, or other files that mention the name); 0 if it was not determined, which it is only when the rename changed a file other than the declaration file"""
-
-    @property
-    def only_declaration_edited(self) -> bool:
-        return self.n_other_uses > 0 and self.changed_files == (self.declaration_file,) and self.n_changes == 1
+    """the number of changes made: text edits and renamed files"""
+    n_uses_left: int
+    """the number of uses of the symbol that the rename did not change (references the language server reports, or other files that hold the name); 0 if it was not determined"""
 
     def message(self) -> str:
         """
-        :return: the report of the rename, naming the changed files and warning if only the declaration was
-            edited although the symbol is referenced elsewhere
+        :return: the report of the rename, naming the changed files and warning of uses it left
         """
         renderer = PathRenderer.current()
         files = ", ".join(renderer.render(f) for f in self.changed_files)
         msg = f"Successfully renamed '{self.name_path}' to '{self.new_name}' ({self.n_changes} changes applied in: {files})"
-        if self.only_declaration_edited:
+        if self.n_uses_left > 0:
             msg += (
-                f"\nWarning: only the declaration was renamed, but {self.n_other_uses} "
-                "other use(s) of the name exist and were left unchanged. The language server may not know the "
-                "project's other files (e.g. a JavaScript project without jsconfig.json or tsconfig.json). "
+                f"\nWarning: {self.n_uses_left} other use(s) of '{self.name_path}' were left unchanged. "
+                "The language server may not know the project's other files (e.g. a JavaScript project without jsconfig.json or tsconfig.json). "
                 "Search the project for the name and rename the remaining uses by hand."
             )
         return msg

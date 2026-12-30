@@ -61,8 +61,8 @@ Status of the `main` branch. Changes prior to the next official version change w
     would persist stay in memory, and `serena init` and the dashboard's config editor fail
   - Add `start-mcp-server` options `--project-registry`, `--read-only-config` and `--untrusted`, which override
     these settings and `trusted_project_path_patterns` for one process
-  - `rename_symbol` names the files it changed, and warns when it changed only the declaration although other uses
-    of the name exist (e.g. a JavaScript project without `jsconfig.json` or `tsconfig.json`)
+  - `rename_symbol` names the files it changed, and warns of uses of the symbol that it left unchanged
+    (e.g. in a JavaScript project without `jsconfig.json` or `tsconfig.json`)
   - `find_symbol`: an empty result for a name path such as `Calculator/Add` in a Go file suggests `Add`, since Go
     methods are top-level symbols
 
