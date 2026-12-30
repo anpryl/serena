@@ -13,6 +13,7 @@ from overrides import override
 from solidlsp import ls_types
 from solidlsp.ls import DocumentSymbols, LSPFileBuffer, RawDocumentSymbol, SolidLanguageServer, SymbolBodyFactory
 from solidlsp.ls_config import LanguageServerConfig
+from solidlsp.lsp_protocol_handler.lsp_types import DocumentSymbol, FileChangeType, SymbolInformation
 from solidlsp.lsp_protocol_handler.server import ProcessLaunchInfo
 from solidlsp.settings import SolidLSPSettings
 from solidlsp.util.subprocess_util import subprocess_run
@@ -204,6 +205,29 @@ class Gopls(SolidLanguageServer):
                 fingerprint_data["gopls_settings"] = gopls_settings
             canonical_json = self._canonical_json_or_raise(json, fingerprint_data)
             return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()[:16]
+
+    @override
+    def _request_raw_document_symbols(
+        self, relative_file_path: str, file_data: LSPFileBuffer | None
+    ) -> list[SymbolInformation] | list[DocumentSymbol] | None:
+        # gopls reworks its workspace state whenever a file is opened or closed, which takes far longer than computing the
+        # file's symbols. It also answers for files that are not open, from the contents on disk, so opening is avoided
+        # whenever these are the contents the symbols are requested for.
+        with self._open_file_context(relative_file_path, file_buffer=file_data, open_in_ls=False) as fd:
+            if not fd.is_open_in_ls:
+                contents = fd.contents
+                uri = self._resolve_file_uri(relative_file_path)
+
+                # make gopls read the file again, as it otherwise answers from the version it read last
+                self.server.notify.did_change_watched_files({"changes": [{"uri": uri, "type": FileChangeType.Changed}]})
+                response = self.server.send.document_symbol({"textDocument": {"uri": uri}})
+
+                # accept the response only if gopls saw the buffer's contents (which e.g. unsaved changes, a different
+                # encoding, normalised line endings or a concurrent change of the file on disk can prevent)
+                if fd.abs_path.read_bytes() == contents.encode("utf-8"):
+                    return response
+
+            return super()._request_raw_document_symbols(relative_file_path, file_data=fd)
 
     @override
     def _normalize_symbol_name(self, symbol: RawDocumentSymbol, relative_file_path: str) -> str:
