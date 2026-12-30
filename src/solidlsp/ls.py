@@ -335,10 +335,13 @@ class SymbolBody(ToStringMixin):
                 )
 
         # extract relevant lines
-        symbol_body = "\n".join(self._lines[self._start_line : end_line + 1])
+        lines = self._lines[self._start_line : end_line + 1]
+        if not lines:
+            return ""
+        symbol_body = "\n".join(lines)
 
         # remove leading content from the first line
-        symbol_body = symbol_body[TextUtils.utf16_offset_to_codepoint_offset(symbol_body, self._start_col) :]
+        symbol_body = symbol_body[TextUtils.utf16_offset_to_codepoint_offset(lines[0], self._start_col) :]
 
         # remove trailing content from the last line
         last_line = self._lines[end_line]
@@ -3355,7 +3358,8 @@ class SolidLanguageServer(ABC):
         """
         with self.open_file(relative_path):
             # Sort edits by position (latest first) to avoid position shifts
-            sorted_edits = sorted(edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]), reverse=True)
+            # (of edits with the same start, such as an insertion before a replacement, the later one first)
+            sorted_edits = sorted(edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]))[::-1]
 
             for edit in sorted_edits:
                 start_pos = ls_types.Position(line=edit["range"]["start"]["line"], character=edit["range"]["start"]["character"])

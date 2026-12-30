@@ -98,8 +98,8 @@ class CodeEditor(Generic[TSymbol], ABC):
 
             :param text_edits: the text edits to apply
             """
-            # the last edit first, such that the ranges of the others stay valid
-            for edit in sorted(text_edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]), reverse=True):
+            # the last edit first, such that the ranges of the others stay valid; of edits with the same start, too
+            for edit in sorted(text_edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]))[::-1]:
                 start_pos, end_pos = (
                     PositionInFile(
                         position["line"],

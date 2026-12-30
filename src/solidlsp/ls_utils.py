@@ -4,6 +4,7 @@ This file contains various utility functions like I/O operations, handling paths
 # SPDX-License-Identifier: MIT
 
 import bisect
+import functools
 import gzip
 import hashlib
 import logging
@@ -309,11 +310,27 @@ class TextUtils:
         :return: the given 0-based line without its line terminator, or "" if the text has no such line (as at the position after
             the last line, where text can be appended)
         """
-        lines = cls.split_lines(text)
-        return lines[line] if 0 <= line < len(lines) else ""
+        text_stepper = TextStepper(text)
+        while text_stepper.line < line:
+            if not text_stepper.step_line():
+                return ""
+        if text_stepper.step_line() and text_stepper.is_newline:
+            return text[text_stepper.prev_line_start_idx : text_stepper.prev_line_end_idx]
+        return text[text_stepper.line_start_idx :]
 
     @staticmethod
-    def utf16_offset_to_codepoint_offset(line_text: str, utf16_offset: int) -> int:
+    @functools.lru_cache(maxsize=16)
+    def _get_utf16_ends_of_two_unit_chars(line_text: str) -> tuple[int, ...]:
+        """
+        (cached, as a generated line can hold thousands of symbols)
+
+        :return: for each character of the line that is two UTF-16 code units, the column behind it in code units
+        """
+        indices = (index for index, char in enumerate(line_text) if char > "\uffff")
+        return tuple(index + num_before + 2 for num_before, index in enumerate(indices))
+
+    @classmethod
+    def utf16_offset_to_codepoint_offset(cls, line_text: str, utf16_offset: int) -> int:
         """
         Converts a column in UTF-16 code units, as language servers count them, into an index into the line. They differ behind
         characters outside the Basic Multilingual Plane, such as most emoji, which are two units.
@@ -324,19 +341,14 @@ class TextUtils:
         """
         if line_text.isascii():
             return utf16_offset
-        num_units = 0
-        for index, char in enumerate(line_text):
-            if num_units >= utf16_offset:
-                return index
-            num_units += 2 if ord(char) > 0xFFFF else 1
-        return len(line_text) + max(utf16_offset - num_units, 0)
+        return utf16_offset - bisect.bisect_right(cls._get_utf16_ends_of_two_unit_chars(line_text), utf16_offset)
 
     @staticmethod
     def codepoint_offset_to_utf16_offset(line_text: str, codepoint_offset: int) -> int:
         """
-        The inverse of :meth:`utf16_offset_to_codepoint_offset`, for positions that are passed to a language server.
+        Converts an index into the line into a column in UTF-16 code units, for a position that is passed to a language server.
         """
-        return codepoint_offset + sum(1 for char in line_text[:codepoint_offset] if ord(char) > 0xFFFF)
+        return codepoint_offset + sum(1 for char in line_text[:codepoint_offset] if char > "\uffff")
 
     @staticmethod
     def delete_text_between_positions(text: str, start_line: int, start_col: int, end_line: int, end_col: int) -> tuple[str, str]:
