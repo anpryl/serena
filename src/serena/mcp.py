@@ -8,12 +8,13 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import wraps
+from functools import partial, wraps
 from inspect import signature
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 import docstring_parser
 import uvicorn
+from anyio import CapacityLimiter, to_thread
 from mcp.server.mcpserver import server
 from mcp.server.mcpserver.context import LifespanContextT, RequestT
 from mcp.server.mcpserver.exceptions import ToolError
@@ -83,6 +84,10 @@ class SerenaMCPRequestContext:
 
 
 class SerenaFastMCPTool(FastMCPTool):
+    _CALL_THREADS: ClassVar = CapacityLimiter(40)
+    """the threads in which tool calls run and wait. They are apart from anyio's default ones, in which the stdio transport
+    reads and writes, so that the server answers pings and finished calls however many calls wait."""
+
     def __init__(self, tool: Tool, openai_tool_compatible: bool, structured_output: bool | None):
         """
         :param tool: the Serena tool
@@ -93,7 +98,7 @@ class SerenaFastMCPTool(FastMCPTool):
         func_name = tool.get_name()
         func_doc = tool.get_apply_docstring() or ""
         func_arg_metadata = tool.get_apply_fn_metadata(structured_output=structured_output)
-        is_async = False
+        is_async = True
         parameters = func_arg_metadata.arg_model.model_json_schema()
         if openai_tool_compatible:
             parameters = SerenaMCPFactory._sanitize_for_openai_tools(parameters)
@@ -127,9 +132,11 @@ class SerenaFastMCPTool(FastMCPTool):
                 param_desc = f"{param_doc.description.strip().strip('.') + '.'}"
                 properties["description"] = param_desc[0].upper() + param_desc[1:]
 
-        def execute_fn(**kwargs) -> str:
+        async def execute_fn(**kwargs) -> str:
             try:
-                return tool.apply_ex(log_call=True, catch_exceptions=False, **kwargs)
+                return await to_thread.run_sync(
+                    partial(tool.apply_ex, log_call=True, catch_exceptions=False, **kwargs), limiter=self._CALL_THREADS
+                )
             except ToolCallError as e:
                 raise ToolError(e.get_error_message()) from e
 

@@ -99,7 +99,7 @@ def test_make_tool_execution() -> None:
     mcp_tool = make_tool(mock_tool)
 
     # Execute the MCP tool function
-    result = mcp_tool.fn(name="Alice", age=30)
+    result = asyncio.run(mcp_tool.fn(name="Alice", age=30))
 
     assert result == "Hello Alice, you are 30 years old!"
 

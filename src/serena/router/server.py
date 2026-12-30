@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import dataclasses
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -66,9 +67,11 @@ class RouterMCPFactory(SerenaMCPFactory):
                 working_directories.invalidate()
 
             mcp_server._lowlevel_server.add_notification_handler("notifications/roots/list_changed", NotificationParams, on_roots_changed)
+            # the children get the router's own timeout, as a configuration they read later may name another one
+            child_options = dataclasses.replace(self._child_options, tool_timeout=self.agent.serena_config.tool_timeout)
             async with (
                 ChildPool(
-                    self._child_options,
+                    child_options,
                     inspector=ProjectInspector(self.agent.serena_config),
                     idle_timeout=self.agent.serena_config.follow_cwd_idle_timeout,
                     status_file=status_file,

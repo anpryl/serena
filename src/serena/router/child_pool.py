@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import math
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -40,6 +42,8 @@ class ChildOptions:
     added_modes: tuple[str, ...] = ()
     language_backend: str | None = None
     tool_timeout: float | None = None
+    """seconds within which a child itself ends every call, the wait behind its earlier calls included; None leaves it to
+    the child's configuration"""
     log_level: str | None = None
     untrusted: bool = False
     """whether every child runs untrusted, whatever its project's trust (the router's own ``--untrusted``)"""
@@ -97,6 +101,18 @@ class ChildFailedError(ToolError):
     """
 
 
+@dataclass(frozen=True)
+class AnswerLimits:
+    """
+    The times that decide when a child which does not answer counts as frozen.
+    """
+
+    grace: float = 10.0
+    """seconds beyond the tool timeout after which a child is pinged, and between two pings"""
+    ping_timeout: float = 15.0
+    """seconds within which a child has to answer a ping"""
+
+
 class Clock(Protocol):
     """
     The source of time for the pool's idle stop.
@@ -125,6 +141,64 @@ class ChildReply:
     activation_text: str
 
 
+class _FreezeWatch:
+    """
+    Tells a frozen child from a busy one. A child is pinged while a request to it has been open for longer than the
+    child's own tool timeout, and is frozen if it misses two such pings in a row: a busy child answers them, as neither
+    its event loop nor the threads of its connection wait for its tools. A single miss may also stem from a pause of
+    this process during the ping.
+    """
+
+    _MISSED_PINGS_OF_A_FROZEN_CHILD = 2
+
+    def __init__(self, tool_timeout: float | None, limits: AnswerLimits):
+        """
+        :param tool_timeout: the child's own tool timeout; if None, the child has no known limit and never counts as frozen
+        """
+        self.request_limit = math.inf if tool_timeout is None else max(tool_timeout, 0) + limits.grace
+        self._limits = limits
+        self._open_since: dict[object, float] = {}
+
+    @contextmanager
+    def open_request(self) -> Iterator[None]:
+        """
+        :return: a context that spans one request to the child, from sending it to its answer
+        """
+        key = object()
+        self._open_since[key] = anyio.current_time()
+        try:
+            yield
+        finally:
+            del self._open_since[key]
+
+    async def wait_until_frozen(self, session: ClientSession) -> None:
+        """
+        Returns once the child is frozen, and never for a child that is not.
+        """
+        missed_pings = 0
+        while True:
+            now = anyio.current_time()
+            due = min(self._open_since.values(), default=now) + self.request_limit
+            if now < due:
+                missed_pings = 0
+                await anyio.sleep(due - now)
+            elif missed_pings == self._MISSED_PINGS_OF_A_FROZEN_CHILD:
+                return
+            elif await self._answers_ping(session):
+                missed_pings = 0
+                await anyio.sleep(self._limits.grace)
+            else:
+                missed_pings += 1
+
+    async def _answers_ping(self, session: ClientSession) -> bool:
+        with anyio.move_on_after(self._limits.ping_timeout):
+            # an error is an answer, too, or the end of the connection, which fails the open requests itself
+            with suppress(MCPError):
+                await session.send_ping()
+            return True
+        return False
+
+
 class _ChildProcess:
     """
     One child Serena and its MCP client session. The process and the session live in a task of their own,
@@ -141,6 +215,7 @@ class _ChildProcess:
         inspector: ProjectInspector | None,
         last_used: float,
         on_change: Callable[[], None],
+        answer_limits: AnswerLimits,
     ):
         self.root = root
         self.trusted = trusted
@@ -151,6 +226,7 @@ class _ChildProcess:
         self._options = options
         self._inspector = inspector
         self._on_change = on_change
+        self._freeze_watch = _FreezeWatch(options.tool_timeout, answer_limits)
         self._session: ClientSession | None = None
         self._ready = anyio.Event()
         self._stop = anyio.Event()
@@ -162,24 +238,49 @@ class _ChildProcess:
         log.info("Starting child Serena for %s", self.root)
         try:
             async with stdio_client(parameters) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    self.activation_text = await self._fetch_activation_text(session)
+                async with ClientSession(read_stream, write_stream) as session, anyio.create_task_group() as task_group:
+                    task_group.start_soon(self._stop_when_frozen, session, task_group.cancel_scope)
+                    with self._freeze_watch.open_request():
+                        await session.initialize()
+                        self.activation_text = await self._fetch_activation_text(session)
                     if self._inspector is not None:
                         self.facts = await to_thread.run_sync(self._inspector.inspect, self.root)
                     self._session = session
                     self._ready.set()
                     self._on_change()
                     await self._stop.wait()
+                    task_group.cancel_scope.cancel()
         except Exception as e:
-            log.error("Child Serena for %s failed: %s", self.root, e)
-            self._failure = e
+            self._failure = self._cause(e)
+            log.error("Child Serena for %s failed: %s", self.root, self._failure)
         finally:
             self._session = None
             self._stop.set()
             self._ready.set()
             self._on_change()
             log.info("Child Serena for %s stopped", self.root)
+
+    @staticmethod
+    def _cause(error: BaseException) -> BaseException:
+        """
+        :return: the error that the task groups around the connection wrapped, or the given one if they hold several
+        """
+        while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
+            error = error.exceptions[0]
+        return error
+
+    async def _stop_when_frozen(self, session: ClientSession, connection: anyio.CancelScope) -> None:
+        """
+        :param connection: the scope in which the connection is used; leaving it ends the process and fails the open calls
+        """
+        await self._freeze_watch.wait_until_frozen(session)
+        log.error("Child Serena for %s is frozen; ending it", self.root)
+        self._failure = TimeoutError(
+            f"it is frozen (it answered neither a request within {self._freeze_watch.request_limit:.0f} s nor two pings) and is being ended; "
+            "the next call starts a new one"
+        )
+        self.stop()
+        connection.cancel()
 
     @classmethod
     async def _fetch_activation_text(cls, session: ClientSession) -> str:
@@ -196,25 +297,31 @@ class _ChildProcess:
 
     @property
     def is_running(self) -> bool:
-        return self._session is not None and not self._stop.is_set()
+        return self._session is not None and not self.is_stopped
+
+    @property
+    def is_stopped(self) -> bool:
+        return self._stop.is_set()
 
     async def call_tool(self, name: str, arguments: dict[str, Any], caller_dir: Path) -> CallToolResult:
         """
-        :raises ChildFailedError: if the child's connection is closed, which also marks the child as stopped
+        :raises ChildFailedError: if the child's connection is closed, as it is for a frozen child, which also marks the
+            child as stopped
         """
         session = self._session
         if session is None:
             raise ChildFailedError(f"The Serena child for {self.root} is not running")
         try:
-            return await session.call_tool(name, arguments, meta={PathRenderer.CALLER_DIR_META_KEY: str(caller_dir)})
+            with self._freeze_watch.open_request():
+                return await session.call_tool(name, arguments, meta={PathRenderer.CALLER_DIR_META_KEY: str(caller_dir)})
         except (anyio.ClosedResourceError, anyio.BrokenResourceError) as e:
             self.stop()
-            raise ChildFailedError(f"The Serena child for {self.root} stopped answering: {e!r}") from e
+            raise ChildFailedError(f"The Serena child for {self.root} stopped answering: {self._failure or repr(e)}") from e
         except MCPError as e:
             if e.code != CONNECTION_CLOSED:
                 raise
             self.stop()
-            raise ChildFailedError(f"The Serena child for {self.root} stopped answering: {e}") from e
+            raise ChildFailedError(f"The Serena child for {self.root} stopped answering: {self._failure or e}") from e
 
     @property
     def state(self) -> ChildState | None:
@@ -255,6 +362,7 @@ class ChildPool:
         max_children: int = DEFAULT_MAX_CHILDREN,
         sweep_interval: float = DEFAULT_SWEEP_INTERVAL,
         status_file: StatusFile | None = None,
+        answer_limits: AnswerLimits = AnswerLimits(),
     ):
         """
         :param options: the launch options of the children
@@ -264,6 +372,7 @@ class ChildPool:
         :param max_children: the number of children above which the least recently used one stops
         :param sweep_interval: seconds between looks for idle children
         :param status_file: where the children and their states are published on every start, ready, stop and idle change
+        :param answer_limits: when a child that does not answer counts as frozen
         """
         self._options = options
         self._inspector = inspector
@@ -272,8 +381,8 @@ class ChildPool:
         self._max_children = max_children
         self._sweep_interval = sweep_interval
         self._status_file = status_file
+        self._answer_limits = answer_limits
         self._children: dict[Path, _ChildProcess] = {}
-        self._start_locks: dict[Path, anyio.Lock] = {}
         self._task_group: anyio.abc.TaskGroup | None = None
         self._closing = anyio.Event()
 
@@ -302,7 +411,7 @@ class ChildPool:
         :param tool_name: the tool to call on the project's child
         :param arguments: the arguments of the tool, without ``cwd``
         :return: the child's result, unchanged, with what is known about its project
-        :raises ChildFailedError: if the child cannot be started or its connection closes
+        :raises ChildFailedError: if the child cannot be started, its connection closes or it is frozen
         """
         child = await self._running_child(target)
         try:
@@ -365,29 +474,48 @@ class ChildPool:
             del self._children[root]
 
     async def _running_child(self, target: CallTarget) -> _ChildProcess:
+        """
+        :return: the child for the target, started if necessary and claimed for a call; callers that wait for the same start
+            with the same trust share its outcome
+        :raises ChildFailedError: if the child cannot be started
+        """
         root = target.root
-        lock = self._start_locks.setdefault(root, anyio.Lock())
-        async with lock:
+        while not self._closing.is_set():
             child = self._children.get(root)
             if child is not None and child.is_running and child.trusted != target.trusted:
                 log.info("Restarting the child Serena for %s, as its trust changed to %s", root, target.trusted)
                 child.stop()
-                child = None
-            if child is None or not child.is_running:
-                assert self._task_group is not None
-                self._children.pop(root, None)
-                self._make_room_for_another_child()
-                child = _ChildProcess(root, self._options, target.trusted, self._inspector, self._clock.now(), self._publish)
-                self._children[root] = child
-                self._publish()
-                self._task_group.start_soon(child.run)
-            child.last_used = self._clock.now()
+            if child is None or child.is_stopped:
+                child = self._start_child(target)
+
             # claimed before the wait, so that a child which comes up for a call is ready and never idle in between
+            child.last_used = self._clock.now()
             child.active_calls += 1
             try:
                 await child.wait_until_ready()
+            except ChildFailedError:
+                self._release(child)
+                if child.trusted != target.trusted:
+                    # not the start this caller needs, which can succeed
+                    continue
+                raise
             except BaseException:
                 self._release(child)
                 raise
-            self._publish()
-            return child
+            if child.is_running and child.trusted == target.trusted:
+                self._publish()
+                return child
+            self._release(child)
+        raise ChildFailedError(f"The Serena child for {root} could not be started: the router is shutting down")
+
+    def _start_child(self, target: CallTarget) -> _ChildProcess:
+        assert self._task_group is not None
+        self._children.pop(target.root, None)
+        self._make_room_for_another_child()
+        child = _ChildProcess(
+            target.root, self._options, target.trusted, self._inspector, self._clock.now(), self._publish, self._answer_limits
+        )
+        self._children[target.root] = child
+        self._publish()
+        self._task_group.start_soon(child.run)
+        return child
