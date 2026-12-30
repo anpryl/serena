@@ -317,6 +317,7 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
             re.VERBOSE | re.DOTALL,
         )
         _PREFIX_COMMANDS = frozenset(("command", "env", "exec"))
+        _COMMAND_INTRODUCING_WORDS = frozenset(("if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"))
         _ENV_ASSIGNMENT_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
         @dataclass(frozen=True)
@@ -372,10 +373,11 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
                     word = (word or "") + match.group(kind)
                     continue
 
-                # end the current word
-                if word is not None:
+                # end the current word, unless it is the descriptor of a redirection, e.g. in ``2>/dev/null``
+                is_descriptor = word is not None and word.isdigit() and match.group()[0] in "<>"
+                if word is not None and not is_descriptor:
                     tokens.append(cls.Token(word, is_operator=False))
-                    word = None
+                word = None
                 if kind == "operator":
                     tokens.append(cls.Token(match.group(), is_operator=True))
                     if match.group() == "\n":
@@ -426,11 +428,11 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
                 else:
                     words.append(token.text)
 
-            # skip variable assignments and prefix commands (along with their options) preceding the actual program
+            # skip shell keywords, variable assignments and prefix commands (along with their options) preceding the actual program
             index = 0
             while index < len(words):
                 word = words[index]
-                if cls._ENV_ASSIGNMENT_PATTERN.match(word):
+                if word in cls._COMMAND_INTRODUCING_WORDS or cls._ENV_ASSIGNMENT_PATTERN.match(word):
                     index += 1
                 elif os.path.basename(word).lower() in cls._PREFIX_COMMANDS:
                     index += 1

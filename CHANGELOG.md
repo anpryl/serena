@@ -119,6 +119,8 @@ Status of the `main` branch. Changes prior to the next official version change w
   - Fix: `remind` and `code-guard` did not end a command at a line break or at adjacent operators such as `);`,
     so a script run after `tail log` was denied as a read, and a `cat` after another command was missed
   - Fix: `code-guard` denied running a script by `bash < script.sh`, and paths with an unexpanded variable
+  - Fix: `remind` and `code-guard` missed a command after a shell keyword, e.g. `do sed -n 1,9p app.py`, or after a
+    redirection with a descriptor, e.g. `2>/dev/null cat app.py`
 
 * Dashboard:
   - Show REPL function usage below tool usage when using the REPL interface, including facade methods
