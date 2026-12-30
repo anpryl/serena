@@ -101,9 +101,17 @@ Status of the `main` branch. Changes prior to the next official version change w
     of a fixed delay before the first cross-file request; add `jvm_options` setting (e.g. `-Xmx`).
   - Fix: with `typescript_tsgo`, reference searches missed imports, re-exports and implementing members,
     so `safe_delete_symbol` could delete a symbol that was still re-exported (#2286)
+  - TypeScript: add the setting `tsdk_path`, the TypeScript installation that serves untrusted projects. With `ls_path`
+    set, the language server did not start for them, since Serena manages no installation then
 
 * CLI:
   - health-check: Remove the "find references" step, as it is not universally supported by language servers (#2253)
+
+* Editing and search tools:
+  - Fix: a regular expression that backtracks catastrophically, e.g. `(?:.*\n)*?`, blocked the entire server.
+    Matching is now aborted after 10 seconds with an explanation
+  - Fix: `replace_content` and `replace_in_files` rejected a match as ambiguous when the pattern matched again merely
+    without some of its indentation, e.g. `\t+log\(x\)\n`
 
 * Hooks:
   - Fix: `remind` interpreted the body of a heredoc as part of the shell command, so writing a file with

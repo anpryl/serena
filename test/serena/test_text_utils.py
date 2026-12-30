@@ -1,16 +1,85 @@
+import re
 from collections.abc import Callable
 
 import pytest
 
+from serena.util.bounded_regex import BoundedPattern
 from serena.util.file_proxy import FileCollection, FileProxy
 from serena.util.text_utils import (
     ContentReplacer,
     GlobMatcher,
     LineType,
     MultiFileContentReplacer,
+    find_text_coordinates,
     search_files,
     search_text,
 )
+
+
+class OverMatchCases:
+    UNAMBIGUOUS = [
+        pytest.param(r"\t+log\(x\)\n", "f:\n\t\t\tlog(x)\nend\n", id="repeated-indentation"),
+        pytest.param(r"^[ \t]*// note[^\n]*\n", "a\n\t// note one\nb\n", id="anchored-line"),
+        pytest.param(r"\n+\Z", "text\n\n", id="end-of-file"),
+    ]
+    AMBIGUOUS = [
+        pytest.param(r"start.*?end", "start A\nstart B\nend\n", id="second-start"),
+        pytest.param(r"[ \t]+start.*?end", "\t\tstart A\n\tstart B\nend\n", id="second-indented-start"),
+    ]
+
+
+class TestContentReplacer:
+    @pytest.mark.parametrize("needle, content", OverMatchCases.UNAMBIGUOUS)
+    def test_match_that_repeats_only_without_its_indentation_is_replaced(self, needle: str, content: str):
+        assert "X" in ContentReplacer(mode="regex", allow_multiple_occurrences=False).replace(content, needle, "X")
+
+    @pytest.mark.parametrize("needle, content", OverMatchCases.AMBIGUOUS)
+    def test_match_that_contains_a_shorter_match_is_rejected(self, needle: str, content: str):
+        with pytest.raises(ValueError, match="ambiguous"):
+            ContentReplacer(mode="regex", allow_multiple_occurrences=False).replace(content, needle, "X")
+
+
+class TestBoundedRegexMatching:
+    """
+    Expressions as agents write them: matching is bounded in time and otherwise follows the syntax of `re`.
+    """
+
+    RUNAWAY = r"^func .*\n(?:.*\n){0,40}?.*absent"
+    CONTENT = "func f() {\n" + "    body line\n" * 800
+
+    @pytest.fixture(autouse=True)
+    def _short_time_limit(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(BoundedPattern, "TIME_LIMIT_SECONDS", 0.3)
+
+    @pytest.mark.parametrize(
+        "apply",
+        [
+            lambda pattern, content: ContentReplacer("regex", allow_multiple_occurrences=True).replace(content, pattern, "x"),
+            lambda pattern, content: MultiFileContentReplacer("regex").find_occurrences([("f.go", content)], pattern, "x"),
+            lambda pattern, content: search_text(pattern, content=content),
+            lambda pattern, content: search_files(MockFileCollection(["f.go"], mock_reader=lambda _: content), pattern=pattern),
+            lambda pattern, content: find_text_coordinates(content, pattern),
+        ],
+        ids=["replace", "replace-in-files", "search-text", "search-files", "find-coordinates"],
+    )
+    def test_runaway_expression_is_aborted_with_an_explanation(self, apply: Callable[[str, str], object]):
+        with pytest.raises(ValueError, match="time limit"):
+            apply(self.RUNAWAY, self.CONTENT)
+
+    @pytest.mark.parametrize(
+        "needle, content, expected",
+        [
+            (r'f"Err: {e}"', 'f"Err: zzz" f"Err: {e}"', 'f"Err: zzz" X'),
+            (r"(a){i}", "aqqq a{i}", "aqqq X"),
+            (r"[[:x]+]", "a [:x]", "a X"),
+            (r"[]{e}]{2}", "]e{1} }]", "X{1} X"),
+            (r"\N{DIGIT ONE}{2}", "1 11", "1 X"),
+            (r"ab{2,3}", "ab abbb", "ab X"),
+        ],
+    )
+    def test_braces_and_brackets_mean_what_they_mean_in_re(self, needle: str, content: str, expected: str):
+        assert re.sub(needle, "X", content) == expected
+        assert ContentReplacer("regex", allow_multiple_occurrences=True).replace(content, needle, "X") == expected
 
 
 class TestSearchText:
@@ -697,6 +766,11 @@ class TestMultiFileContentReplacer:
         occurrences = replacer.find_occurrences(files, r"start.*?end", "X")
         assert len(occurrences) == 1
         assert occurrences[0].is_ambiguous
+
+    @pytest.mark.parametrize("needle, content", OverMatchCases.UNAMBIGUOUS)
+    def test_match_that_repeats_only_without_its_indentation_is_not_flagged(self, needle: str, content: str):
+        occurrences = MultiFileContentReplacer(mode="regex").find_occurrences([("f.txt", content)], needle, "X")
+        assert [o.is_ambiguous for o in occurrences] == [False]
 
     def test_render_occurrence_diff_minimal_lines(self):
         replacer = MultiFileContentReplacer(mode="literal")

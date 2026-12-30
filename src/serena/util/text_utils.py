@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from joblib import Parallel, delayed
 from sensai.util.string import ToStringMixin
 
+from serena.util.bounded_regex import BoundedPattern, RegexTimeLimitExceededError
 from serena.util.file_proxy import FileCollection, FileProxy
 from serena.util.path_renderer import PathRenderer
 from solidlsp.ls_utils import TextCoordinateProvider, TextCoordinates, TextUtils
@@ -143,7 +144,7 @@ def search_text(
     :param context_lines_after: Number of context lines to include after matches
     :param multiline: whether to apply multi-line matching, enabling the flags re.DOTALL and re.MULTILINE
     :return: List of `TextSearchMatch` objects
-    :raises: ValueError if the pattern is not valid
+    :raises: ValueError if the pattern is not valid or exceeds the time limit
     """
     if source_file_path and content is None:
         with open(source_file_path) as f:
@@ -162,7 +163,7 @@ def search_text(
 
     # For multiline matches, optionally use DOTALL so '.' matches newlines
     flags = (re.MULTILINE | re.DOTALL) if multiline else 0
-    compiled_pattern = re.compile(pattern, flags)
+    compiled_pattern = BoundedPattern(pattern, flags)
     # Search across the entire content as a single string
     for match in compiled_pattern.finditer(content):
         start_pos = match.start()
@@ -357,6 +358,9 @@ def search_files(
             if len(search_results) > 0:
                 log.debug(f"Found {len(search_results)} matches in {relative_path}")
             return {"path": relative_path, "results": search_results, "error": None}
+        except RegexTimeLimitExceededError:
+            # a defect in the request, which must not read like "the pattern occurs nowhere"
+            raise
         except Exception as e:
             log.debug(f"Error processing {relative_path}: {e}")
             return {"path": relative_path, "results": [], "error": str(e)}
@@ -422,24 +426,19 @@ class ContentReplacer:
         self.regex_multiline = regex_multiline
 
     @staticmethod
-    def _create_replacement_function(
-        regex_pattern: str, repl_template: str, regex_flags: int, expand_backrefs: bool
-    ) -> Callable[[re.Match], str]:
+    def _create_replacement_function(pattern: BoundedPattern, repl_template: str, expand_backrefs: bool) -> Callable[[re.Match], str]:
         """
         Creates a replacement function that validates for ambiguity and handles backreferences.
 
-        :param regex_pattern: The regex pattern being used for matching
+        :param pattern: The pattern being used for matching
         :param repl_template: The replacement template; in regex mode, it may contain $!1, $!2, etc. for
             backreferences; in literal mode, it is used verbatim
-        :param regex_flags: The flags to use when searching (e.g., re.DOTALL | re.MULTILINE)
         :param expand_backrefs: Whether $!N backreferences are expanded in the template; false in literal mode,
             mirroring the mode gate in MultiFileContentReplacer.find_occurrences
-        :return: A function suitable for use with re.sub() or re.subn()
+        :return: A function suitable for use with :meth:`BoundedPattern.subn`
         """
 
         def validate_and_replace(match: re.Match) -> str:
-            matched_text = match.group(0)
-
             # For multi-line match, check if the same pattern matches again within the already-matched text,
             # rendering the match ambiguous. Typical pattern in the code:
             #    <start><other-stuff><start><stuff><end>
@@ -447,8 +446,7 @@ class ContentReplacer:
             #    <start>.*?<end>
             # this will match the entire span above, while only the suffix may have been intended.
             # (See test case for a practical example.)
-            # To detect this, we check if the same pattern matches again within the matched text,
-            if "\n" in matched_text and re.search(regex_pattern, matched_text[1:], flags=regex_flags):
+            if pattern.matches_again_within(match):
                 raise ValueError(
                     "Match is ambiguous: the search pattern matches multiple overlapping occurrences. "
                     "Please revise the search pattern to be more specific to avoid ambiguity, "
@@ -501,10 +499,11 @@ class ContentReplacer:
         regex_flags = (re.MULTILINE | re.DOTALL) if self.regex_multiline else 0
 
         # create replacement function with ambiguity validation and, in regex mode, backreference handling
-        repl_fn = self._create_replacement_function(regex, repl, regex_flags=regex_flags, expand_backrefs=self.mode == "regex")
+        pattern = BoundedPattern(regex, regex_flags)
+        repl_fn = self._create_replacement_function(pattern, repl, expand_backrefs=self.mode == "regex")
 
         # perform replacement
-        updated_content, n = re.subn(regex, repl_fn, content, flags=regex_flags)
+        updated_content, n = pattern.subn(repl_fn, content)
 
         if n == 0:
             raise ValueError("Error: No matches of search expression found.")
@@ -561,8 +560,8 @@ class MultiFileContentReplacer:
         self.mode = mode
         self._flags = (re.MULTILINE | re.DOTALL) if regex_multiline else 0
 
-    def _compile(self, needle: str) -> re.Pattern:
-        return re.compile(re.escape(needle) if self.mode == "literal" else needle, flags=self._flags)
+    def _compile(self, needle: str) -> BoundedPattern:
+        return BoundedPattern(re.escape(needle) if self.mode == "literal" else needle, flags=self._flags)
 
     @classmethod
     def _digest(cls, text: str) -> str:
@@ -606,7 +605,7 @@ class MultiFileContentReplacer:
                 # same over-match heuristic as ContentReplacer: for a multi-line match, the pattern
                 # matching again within the matched text indicates the match may have swallowed
                 # more than intended
-                is_ambiguous = "\n" in matched_text and pattern.search(matched_text[1:]) is not None
+                is_ambiguous = pattern.matches_again_within(match)
 
                 # the match end is exclusive, so a match that consumes a line break ends on the
                 # line before the one `match.end()` points at; `search_text` applies the same rule
@@ -968,8 +967,8 @@ def find_text_coordinates(content: str, regex: str, require_unique: bool = False
         if False, returns None if no match is found, and returns the coordinates of the first match if multiple matches are found
     :return: the coordinates of the match or None
     """
-    pattern = re.compile(regex, flags=re.MULTILINE | re.DOTALL)
-    matches = list(pattern.finditer(content))
+    pattern = BoundedPattern(regex, flags=re.MULTILINE | re.DOTALL)
+    matches = pattern.finditer(content)
     if len(matches) == 0:
         if require_unique:
             raise ValueError(f"No match found for regex: {regex}")
