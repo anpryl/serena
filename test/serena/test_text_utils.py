@@ -28,6 +28,7 @@ class OverMatchCases:
         pytest.param(r"start.*?end", "start A\nstart B\nend\n", id="second-start"),
         pytest.param(r"[ \t]+start.*?end", "\t\tstart A\n\tstart B\nend\n", id="second-indented-start"),
         pytest.param(r"\nstart.*?end|start[^\n]*", "\nstart A\nend\n", id="shorter-match-with-less-content"),
+        pytest.param(r"\s+X.*Y|X", "\n X\nY", id="shorter-match-behind-the-indentation"),
     ]
 
 

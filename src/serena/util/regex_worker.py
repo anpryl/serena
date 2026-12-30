@@ -21,12 +21,14 @@ def _contains_further_match(pattern: re.Pattern[str], match: re.Match[str]) -> b
     text, start, end = match.string, match.start(), match.end()
     if text.find("\n", start, end) < 0:
         return False
-    content_start = start + len(match.group()) - len(match.group().lstrip())
     further = pattern.search(text, start + 1, end)
-    if further is not None and further.start() <= content_start and further.end() == end:
-        # disregard the shorter indentations of the same content
-        further = pattern.search(text, content_start + 1, end) if content_start < end else None
-    return further is not None
+    while further is not None:
+        if further.end() != end or not text[start : further.start()].isspace():
+            return True
+        if further.start() == end:
+            return False
+        further = pattern.search(text, further.start() + 1, end)
+    return False
 
 
 def find_matches(pattern: str, flags: int, text: str, detect_over_matches: bool) -> list[tuple[tuple[tuple[int, int], ...], bool]]:
@@ -34,7 +36,7 @@ def find_matches(pattern: str, flags: int, text: str, detect_over_matches: bool)
     :param pattern: the regular expression
     :param flags: the flags of ``re``
     :param text: the text to search
-    :param detect_over_matches: whether to check if a match contains a further match, which costs up to two searches per match
+    :param detect_over_matches: whether to check if a match contains a further match, which costs further searches per match
     :return: for each non-overlapping match, the spans of the match and its groups (``(-1, -1)`` for a group that did not
         participate), and whether the match contains a further match and thus probably covers more than intended
     """
