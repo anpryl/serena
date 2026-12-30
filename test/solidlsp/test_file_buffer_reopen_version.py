@@ -3,7 +3,9 @@ after changing on disk must carry a new document version, as the range-based did
 notifications for edits do; reusing the number breaks everything a server keys on it.
 """
 
+import hashlib
 import os
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -152,3 +154,58 @@ def test_unsaved_contents_survive_a_change_of_permissions(tmp_path) -> None:
     buffer.abs_path.chmod(0o600)
 
     assert buffer.contents == "x = 2\n"
+
+
+def test_a_file_rewritten_in_place_with_equal_size_and_modification_time_is_read_again(tmp_path) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    stat = buffer.abs_path.stat()
+
+    time.sleep(0.02)  # beyond the resolution of file times
+    buffer.abs_path.write_text("x = 2\n", encoding="utf-8")
+    os.utime(buffer.abs_path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+    assert buffer.contents == "x = 2\n"
+
+
+def test_a_buffer_stays_open_for_a_call_that_starts_while_another_one_ends(tmp_path) -> None:
+    path = tmp_path / "main.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+    language_server = MagicMock(repository_root_path=str(tmp_path), open_file_buffers={}, _encoding="utf-8")
+    language_server._path_contains_dots.return_value = False
+    notify = language_server.server.notify
+    ending_call = SolidLanguageServer.open_file(language_server, "main.py")
+    ending_call.__enter__()
+
+    path.write_text("x = 200\n", encoding="utf-8")
+    notify.did_change_text_document.side_effect = lambda _: ending_call.__exit__(None, None, None)
+    with SolidLanguageServer.open_file(language_server, "main.py") as buffer:
+        assert language_server.open_file_buffers == {buffer.uri: buffer}
+        notify.did_close_text_document.assert_not_called()
+
+    assert not language_server.open_file_buffers
+    notify.did_close_text_document.assert_called_once()
+
+
+def test_the_hash_describes_contents_set_while_it_was_computed(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    md5 = hashlib.md5
+
+    def md5_during_which_the_contents_are_set(data: bytes) -> object:
+        buffer.contents = "x = 2\n"
+        return md5(data)
+
+    with monkeypatch.context() as interleaved:
+        interleaved.setattr("solidlsp.ls.hashlib.md5", md5_during_which_the_contents_are_set)
+        _ = buffer.content_hash
+
+    assert buffer.content_hash == md5(b"x = 2\n").hexdigest()
+
+
+def test_an_edit_reaches_a_language_server_that_does_not_open_the_file(tmp_path) -> None:
+    notify = MagicMock()
+    buffer = _buffer(tmp_path, notify)
+    buffer.language_server.can_open_in_ls.return_value = False
+
+    buffer.apply_edit("x = 2\n")
+
+    assert notify.did_change_text_document.call_args.args[0]["contentChanges"] == [{"text": "x = 2\n"}]
