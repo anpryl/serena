@@ -605,6 +605,11 @@ class SolidLanguageServer(ABC):
         default language identifier to be passed to the language server in `textDocument/didOpen` notifications.
         """
         self.open_file_buffers: dict[str, LSPFileBuffer] = {}
+        self._next_document_versions: dict[str, int] = {}
+        """
+        maps the URI of a document that was open before to the version with which it is to be opened again; a server that
+        identifies contents by their version (HLS) answers for the earlier contents if a version is used twice
+        """
         self.ls_id = ls_id
         """
         identifies the language server (not to be confused with the language_id passed to the language server)
@@ -1494,7 +1499,7 @@ class SolidLanguageServer(ABC):
 
             fb.ref_count += 1
         else:
-            version = 0
+            version = self._next_document_versions.get(uri, 0)
             language_id = self._get_language_id_for_file(relative_file_path)
             fb = LSPFileBuffer(
                 abs_path=absolute_file_path,
@@ -1516,6 +1521,7 @@ class SolidLanguageServer(ABC):
             fb.ref_count -= 1
             if fb.ref_count == 0:
                 fb.close()
+                self._next_document_versions[uri] = fb.version + 1
                 del self.open_file_buffers[uri]
 
     @contextmanager

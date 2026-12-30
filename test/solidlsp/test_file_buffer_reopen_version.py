@@ -6,6 +6,7 @@ notifications for edits do; reusing the number breaks everything a server keys o
 import hashlib
 import os
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -27,6 +28,14 @@ def _buffer(tmp_path, notify: MagicMock) -> LSPFileBuffer:
         ref_count=1,
         language_server=language_server,
     )
+
+
+def _language_server(repository_root: Path) -> MagicMock:
+    language_server = MagicMock(
+        repository_root_path=str(repository_root), open_file_buffers={}, _next_document_versions={}, _encoding="utf-8"
+    )
+    language_server._path_contains_dots.return_value = False
+    return language_server
 
 
 def _bump_mtime(path) -> None:
@@ -170,8 +179,7 @@ def test_a_file_rewritten_in_place_with_equal_size_and_modification_time_is_read
 def test_a_buffer_stays_open_for_a_call_that_starts_while_another_one_ends(tmp_path) -> None:
     path = tmp_path / "main.py"
     path.write_text("x = 1\n", encoding="utf-8")
-    language_server = MagicMock(repository_root_path=str(tmp_path), open_file_buffers={}, _encoding="utf-8")
-    language_server._path_contains_dots.return_value = False
+    language_server = _language_server(tmp_path)
     notify = language_server.server.notify
     ending_call = SolidLanguageServer.open_file(language_server, "main.py")
     ending_call.__enter__()
@@ -220,3 +228,21 @@ def test_contents_changed_and_changed_back_are_another_revision(tmp_path) -> Non
     buffer.contents = "x = 1\n"
 
     assert buffer.revision() != revision
+
+
+def test_no_version_of_a_document_is_used_for_two_contents(tmp_path) -> None:
+    path = tmp_path / "main.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+    language_server = _language_server(tmp_path)
+    notify = language_server.server.notify
+
+    with SolidLanguageServer.open_file(language_server, "main.py") as buffer:
+        buffer.apply_edit("x = 2\n")
+    path.write_text("x = 300\n", encoding="utf-8")
+    with SolidLanguageServer.open_file(language_server, "main.py"):
+        pass
+
+    sent = [call.args[0]["textDocument"] for call in notify.mock_calls if "version" in call.args[0]["textDocument"]]
+    versions = [document["version"] for document in sent]
+    assert len(versions) == 3
+    assert versions == sorted(set(versions))
