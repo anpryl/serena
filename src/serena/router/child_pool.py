@@ -155,7 +155,7 @@ class _FreezeWatch:
         """
         :param tool_timeout: the child's own tool timeout; if None, the child has no known limit and never counts as frozen
         """
-        self.request_limit = math.inf if tool_timeout is None else tool_timeout + limits.grace
+        self.request_limit = math.inf if tool_timeout is None else max(tool_timeout, 0) + limits.grace
         self._limits = limits
         self._open_since: dict[object, float] = {}
 
@@ -476,7 +476,7 @@ class ChildPool:
     async def _running_child(self, target: CallTarget) -> _ChildProcess:
         """
         :return: the child for the target, started if necessary and claimed for a call; callers that wait for the same start
-            share its outcome
+            with the same trust share its outcome
         :raises ChildFailedError: if the child cannot be started
         """
         root = target.root
@@ -493,6 +493,12 @@ class ChildPool:
             child.active_calls += 1
             try:
                 await child.wait_until_ready()
+            except ChildFailedError:
+                self._release(child)
+                if child.trusted != target.trusted:
+                    # not the start this caller needs, which can succeed
+                    continue
+                raise
             except BaseException:
                 self._release(child)
                 raise

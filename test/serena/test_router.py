@@ -855,7 +855,11 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """
 
+    trusted_starts_fail: bool = False
+
     def command(self, root: Path, trusted: bool = True) -> list[str]:
+        if trusted and self.trusted_starts_fail:
+            return [sys.executable, "-c", "import time; time.sleep(1)"]
         return [sys.executable, "-c", self._SERVER, str(self.starts), str(self.answers)]
 
     def started(self) -> list[psutil.Process]:
@@ -930,6 +934,36 @@ class TestFrozenChild:
 
         assert activation.activation_text == "answer" and RouterHarness.text(reply.result) == "answer"
         assert options.number_of_starts() == 2
+
+    def test_a_call_is_not_failed_by_a_pending_start_with_another_trust(self, tmp_path: Path) -> None:
+        options = FakeChildOptions(context="claude-code", starts=tmp_path / "starts", trusted_starts_fail=True)
+        trusted = CallTarget(root=tmp_path, caller_dir=tmp_path)
+        untrusted = CallTarget(root=tmp_path, caller_dir=tmp_path, trusted=False)
+
+        async def scenario(pool: ChildPool) -> list[Any]:
+            calls = [pool.activation(trusted), pool.forward(untrusted, "list_memories", {})]
+            return await asyncio.gather(*calls, return_exceptions=True)
+
+        failure, reply = self._run(options, AnswerLimits(), scenario)
+
+        assert isinstance(failure, ChildFailedError)
+        assert isinstance(reply, ChildReply) and RouterHarness.text(reply.result) == "answer"
+
+    def test_an_idle_child_with_a_negative_tool_timeout_keeps_running(self, tmp_path: Path) -> None:
+        options = FakeChildOptions(context="claude-code", tool_timeout=-1, starts=tmp_path / "starts")
+        target = CallTarget(root=tmp_path, caller_dir=tmp_path)
+
+        async def scenario(pool: ChildPool) -> ChildReply:
+            await pool.activation(target)
+            (child,) = options.started()
+            child.suspend()
+            await asyncio.sleep(2)
+            child.resume()
+            return await pool.forward(target, "list_memories", {})
+
+        reply = self._run(options, AnswerLimits(grace=0.5, ping_timeout=0.2), scenario)
+
+        assert RouterHarness.text(reply.result) == "answer" and options.number_of_starts() == 1
 
     def test_a_child_that_misses_one_ping_keeps_running(self, tmp_path: Path) -> None:
         options = FakeChildOptions(context="claude-code", tool_timeout=2, starts=tmp_path / "starts")
