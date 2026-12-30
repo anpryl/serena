@@ -63,3 +63,65 @@ def test_reopen_without_disk_change_sends_nothing(tmp_path) -> None:
 
     notify.did_change_text_document.assert_not_called()
     assert buffer.version == 0
+
+
+def test_contents_replaced_in_memory_reach_the_language_server(tmp_path) -> None:
+    notify = MagicMock()
+    buffer = _buffer(tmp_path, notify)
+
+    buffer.contents = "\nx = 2\n"
+    buffer.ensure_open_in_ls()
+
+    changed = notify.did_change_text_document.call_args.args[0]
+    assert changed["contentChanges"] == [{"text": "\nx = 2\n"}]
+    assert changed["textDocument"]["version"] == 1
+
+
+def test_contents_set_before_the_file_was_read_are_kept(tmp_path) -> None:
+    path = tmp_path / "main.py"
+    path.write_text("x = 1\n", encoding="utf-8")
+    buffer = LSPFileBuffer(
+        abs_path=path,
+        uri=path.as_uri(),
+        encoding="utf-8",
+        version=0,
+        language_id="python",
+        ref_count=1,
+        language_server=MagicMock(),
+        open_in_ls=False,
+    )
+
+    buffer.contents = "x = 2\n"
+
+    assert buffer.contents == "x = 2\n"
+
+
+@pytest.mark.parametrize("age", [0, 10], ids=["same modification time", "older modification time"])
+def test_a_file_replaced_by_one_that_is_not_newer_reaches_the_language_server(tmp_path, age: int) -> None:
+    notify = MagicMock()
+    buffer = _buffer(tmp_path, notify)
+    stat = buffer.abs_path.stat()
+
+    replacement = tmp_path / "backup.py"
+    replacement.write_text("x = 2\n", encoding="utf-8")
+    os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns - age * 10**9))
+    replacement.replace(buffer.abs_path)
+    buffer.ensure_open_in_ls()
+
+    assert notify.did_change_text_document.call_args.args[0]["contentChanges"] == [{"text": "x = 2\n"}]
+    assert buffer.contents == "x = 2\n"
+
+
+def test_an_edit_sent_as_a_range_is_not_sent_again_after_saving(tmp_path) -> None:
+    notify = MagicMock()
+    buffer = _buffer(tmp_path, notify)
+    change = {"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 5}}, "text": "2"}
+
+    buffer.apply_change("x = 2\n", change)
+    buffer.abs_path.write_text("x = 2\n", encoding="utf-8")
+    _bump_mtime(buffer.abs_path)
+    buffer.ensure_open_in_ls()
+
+    notify.did_change_text_document.assert_called_once()
+    assert notify.did_change_text_document.call_args.args[0]["contentChanges"] == [change]
+    assert buffer.version == 1

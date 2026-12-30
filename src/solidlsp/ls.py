@@ -115,9 +115,9 @@ class LSPFileBuffer:
         self.abs_path = abs_path
         self.language_server = language_server
         self.uri = uri
-        self._read_file_modified_date: float | None = None
-        self._read_file_modified_date_passed_to_ls: float | None = None
+        self._read_file_state: tuple[int, ...] | None = None
         self._contents: str | None = None
+        self._contents_passed_to_ls: str | None = None
         self.version = version
         self.language_id = language_id
         self.ref_count = ref_count
@@ -137,7 +137,7 @@ class LSPFileBuffer:
         if not self._is_open_in_ls:
             self._is_open_in_ls = True
             current_contents = self.contents
-            self._read_file_modified_date_passed_to_ls = self._read_file_modified_date
+            self._contents_passed_to_ls = current_contents
             self.language_server.server.notify.did_open_text_document(
                 {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
                     LSPConstants.TEXT_DOCUMENT: {
@@ -151,26 +151,34 @@ class LSPFileBuffer:
         else:
             # file already open: check if contents have changed and notify if so
             current_contents = self.contents
-            if self._read_file_modified_date != self._read_file_modified_date_passed_to_ls:
-                self._read_file_modified_date_passed_to_ls = self._read_file_modified_date
-                # A VersionedTextDocumentIdentifier's version must increase after each change,
-                # like the range-based didChange notifications sent for edits do. Reusing the
-                # previous number makes diagnostics/resolve data for the old and the new text
-                # indistinguishable to servers that key on it (rust-analyzer, pyright).
-                self.version += 1
-                self.language_server.server.notify.did_change_text_document(
-                    {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
-                        LSPConstants.TEXT_DOCUMENT: {
-                            LSPConstants.URI: self.uri,
-                            LSPConstants.VERSION: self.version,
-                        },
-                        LSPConstants.CONTENT_CHANGES: [
-                            {
-                                LSPConstants.TEXT: current_contents,
-                            }
-                        ],
-                    }
-                )
+            if current_contents != self._contents_passed_to_ls:
+                self._notify_changed(current_contents, {LSPConstants.TEXT: current_contents})
+
+    def apply_change(self, new_contents: str, change: dict[str, Any]) -> None:
+        """
+        Changes the buffer's contents (in memory only) and tells the language server of the change.
+
+        :param new_contents: the contents after the change
+        :param change: the same change as an LSP `TextDocumentContentChangeEvent`
+        """
+        self.contents = new_contents
+        self._notify_changed(new_contents, change)
+
+    def _notify_changed(self, new_contents: str, change: dict[str, Any]) -> None:
+        # A VersionedTextDocumentIdentifier's version must increase after each change.
+        # Reusing the previous number makes diagnostics/resolve data for the old and the new text
+        # indistinguishable to servers that key on it (rust-analyzer, pyright).
+        self.version += 1
+        self._contents_passed_to_ls = new_contents
+        self.language_server.server.notify.did_change_text_document(
+            {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
+                LSPConstants.TEXT_DOCUMENT: {
+                    LSPConstants.URI: self.uri,
+                    LSPConstants.VERSION: self.version,
+                },
+                LSPConstants.CONTENT_CHANGES: [change],
+            }
+        )
 
     @property
     def is_open_in_ls(self) -> bool:
@@ -197,25 +205,19 @@ class LSPFileBuffer:
         """
         self._open_in_ls()
 
-    def _invalidate_cached_data(self, mtime: float | None = None) -> float | None:
+    def _get_file_state(self) -> tuple[int, ...]:
         """
-        Invalidates cached data (file contents, hash) if the file was modified since it was read
-
-        :param: the current modification time if it was already read
+        :return: a value that changes whenever the file on disk is written to or replaced, also by an older file
         """
-        if self._read_file_modified_date is not None:
-            if mtime is None:
-                mtime = self.abs_path.stat().st_mtime
-            if mtime > self._read_file_modified_date:
-                self._contents = None
-                self._content_hash = None
+        status = self.abs_path.stat()
+        return status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size
 
     @property
     def contents(self) -> str:
-        file_modified_date = self.abs_path.stat().st_mtime
-        self._invalidate_cached_data(file_modified_date)
-        if self._contents is None:
-            self._read_file_modified_date = file_modified_date
+        file_state = self._get_file_state()
+        was_read_in_other_state = self._read_file_state is not None and file_state != self._read_file_state
+        if self._contents is None or was_read_in_other_state:
+            self._read_file_state = file_state
             self._contents = FileUtils.read_file(str(self.abs_path), self.encoding)
             self._content_hash = None
         return self._contents
@@ -233,9 +235,9 @@ class LSPFileBuffer:
 
     @property
     def content_hash(self) -> str:
-        self._invalidate_cached_data()
+        contents = self.contents
         if self._content_hash is None:
-            self._content_hash = hashlib.md5(self.contents.encode(self.encoding)).hexdigest()
+            self._content_hash = hashlib.md5(contents.encode(self.encoding)).hexdigest()
         return self._content_hash
 
     def revision(self) -> tuple[str, tuple[int, ...]]:
@@ -243,8 +245,8 @@ class LSPFileBuffer:
         :return: a value that stays equal only while neither the contents nor the file on disk are written to, not even with
             the contents they had before
         """
-        status = self.abs_path.stat()
-        return self.content_hash, (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
+        file_state = self._get_file_state()
+        return self.content_hash, file_state
 
     def split_lines(self) -> list[str]:
         """Splits the contents of the file into lines."""
@@ -1553,26 +1555,10 @@ class SolidLanguageServer(ABC):
         assert uri in self.open_file_buffers
 
         file_buffer = self.open_file_buffers[uri]
-        file_buffer.version += 1
-
         new_contents, new_l, new_c = TextUtils.insert_text_at_position(file_buffer.contents, line, column, text_to_be_inserted)
-        file_buffer.contents = new_contents
-        self.server.notify.did_change_text_document(
-            {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
-                LSPConstants.TEXT_DOCUMENT: {
-                    LSPConstants.VERSION: file_buffer.version,
-                    LSPConstants.URI: file_buffer.uri,
-                },
-                LSPConstants.CONTENT_CHANGES: [
-                    {
-                        LSPConstants.RANGE: {
-                            "start": {"line": line, "character": column},
-                            "end": {"line": line, "character": column},
-                        },
-                        "text": text_to_be_inserted,
-                    }
-                ],
-            }
+        position = {"line": line, "character": column}
+        file_buffer.apply_change(
+            new_contents, {LSPConstants.RANGE: {"start": position, "end": position}, LSPConstants.TEXT: text_to_be_inserted}
         )
         return ls_types.Position(line=new_l, character=new_c)
 
@@ -1595,20 +1581,10 @@ class SolidLanguageServer(ABC):
         assert uri in self.open_file_buffers
 
         file_buffer = self.open_file_buffers[uri]
-        file_buffer.version += 1
         new_contents, deleted_text = TextUtils.delete_text_between_positions(
             file_buffer.contents, start_line=start["line"], start_col=start["character"], end_line=end["line"], end_col=end["character"]
         )
-        file_buffer.contents = new_contents
-        self.server.notify.did_change_text_document(
-            {  # ty: ignore[invalid-argument-type]  # dict built from LSPConstants keys; shape matches the TypedDict
-                LSPConstants.TEXT_DOCUMENT: {
-                    LSPConstants.VERSION: file_buffer.version,
-                    LSPConstants.URI: file_buffer.uri,
-                },
-                LSPConstants.CONTENT_CHANGES: [{LSPConstants.RANGE: {"start": start, "end": end}, "text": ""}],
-            }
-        )
+        file_buffer.apply_change(new_contents, {LSPConstants.RANGE: {"start": start, "end": end}, LSPConstants.TEXT: ""})
         return deleted_text
 
     def _send_definition_request(self, definition_params: DefinitionParams) -> Definition | list[LocationLink] | None:
