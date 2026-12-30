@@ -166,12 +166,16 @@ class CodeFileGuardHook(PreToolUseHook):
             operand = operand.strip()
             if not operand or operand == "-":
                 continue
-            path = _canonical(os.path.join(self._cwd, os.path.expanduser(operand)))
             is_expansion = not self._SHELL_EXPANSION_CHARACTERS.isdisjoint(operand)
-            if (must_exist or is_expansion) and not os.path.isfile(path):
+            try:
+                path = _canonical(os.path.join(self._cwd, os.path.expanduser(operand)))
+                if (must_exist or is_expansion) and not os.path.isfile(path):
+                    continue
+                if self._is_code_file(path):
+                    paths.append(path)
+            except (OSError, ValueError):
+                # the operand cannot be a path, e.g. because it is too long
                 continue
-            if self._is_code_file(path):
-                paths.append(path)
         return list(dict.fromkeys(paths))
 
     def _find_targets(self) -> tuple[str, list[str], str] | None:

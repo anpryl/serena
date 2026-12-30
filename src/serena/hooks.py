@@ -354,6 +354,7 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
             """
             tokens: list[PreToolUseRemindAboutSymbolicToolsHook.ShellCommandLine.Token] = []
             word: str | None = None
+            is_plain_word = True
             line_start = 0
             position = 0
             while position < len(command_line):
@@ -371,13 +372,15 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
                     continue
                 if kind not in ("blank", "operator"):
                     word = (word or "") + match.group(kind)
+                    is_plain_word = is_plain_word and kind == "plain"
                     continue
 
                 # end the current word, unless it is the descriptor of a redirection, e.g. in ``2>/dev/null``
-                is_descriptor = word is not None and word.isdigit() and match.group()[0] in "<>"
+                is_descriptor = word is not None and is_plain_word and word.isdecimal() and match.group()[0] in "<>"
                 if word is not None and not is_descriptor:
                     tokens.append(cls.Token(word, is_operator=False))
                 word = None
+                is_plain_word = True
                 if kind == "operator":
                     tokens.append(cls.Token(match.group(), is_operator=True))
                     if match.group() == "\n":
@@ -428,11 +431,17 @@ class PreToolUseRemindAboutSymbolicToolsHook(PreToolUseHook):
                 else:
                     words.append(token.text)
 
-            # skip shell keywords, variable assignments and prefix commands (along with their options) preceding the actual program
+            # skip shell keywords, which only come first
             index = 0
+            while index < len(words) and words[index] in cls._COMMAND_INTRODUCING_WORDS:
+                index += 1
+                if words[index - 1] == "time" and index < len(words) and words[index] == "-p":
+                    index += 1
+
+            # skip variable assignments and prefix commands (along with their options) preceding the actual program
             while index < len(words):
                 word = words[index]
-                if word in cls._COMMAND_INTRODUCING_WORDS or cls._ENV_ASSIGNMENT_PATTERN.match(word):
+                if cls._ENV_ASSIGNMENT_PATTERN.match(word):
                     index += 1
                 elif os.path.basename(word).lower() in cls._PREFIX_COMMANDS:
                     index += 1
