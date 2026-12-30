@@ -69,7 +69,8 @@ Status of the `main` branch. Changes prior to the next official version change w
 * Claude Code:
   - Add `start-mcp-server --follow-cwd`, a router that holds no project. Every tool takes a required `cwd`, and each
     call goes to a child Serena started on the project root of that folder, so it behaves as in a Serena freshly
-    launched there, its trust included. The router and its children
+    launched there, its trust included. The home folder and the folders for temporary files are never taken for a
+    project, even with a `.serena` or `.git` of their own. The router and its children
     run with `project_registry: false`, `read_only_config: true` and the `tools` interface. Each router writes its
     children's states to `<SERENA_HOME>/follow_cwd/state/<pid>.json` for a status line. A child that answers neither
     a call within `tool_timeout` nor two pings after it is frozen: it is ended, its calls fail, and the next call

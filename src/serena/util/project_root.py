@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import tempfile
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -43,7 +43,9 @@ def find_project_root(root: str | Path | None = None, start: str | Path | None =
     # Serena project (.serena/project.yml) or a git root (.git, a dir or a worktree
     # pointer file). This keeps a nested git worktree from being hijacked by an
     # ancestor's .serena/project.yml.
-    shared_folders = {Path(folder).resolve() for folder in (Path.home(), "/tmp", tempfile.gettempdir())}
+    # (taken from the environment, as `tempfile.gettempdir` writes a file and can settle for the working directory)
+    temporary_folders = [os.environ[name] for name in ("TMPDIR", "TEMP", "TMP") if os.environ.get(name)]
+    shared_folders = {Path(folder).resolve() for folder in (os.path.expanduser("~"), "/tmp", "/var/tmp", *temporary_folders)}
     for directory in ancestors():
         if directory in shared_folders:
             continue
@@ -58,4 +60,7 @@ def no_project_root_message(folder: str | Path) -> str:
     :param folder: the folder from which no project root was found
     :return: the message that reports the missing project root, naming the folder
     """
-    return f"No project root found from cwd={folder} (no .serena/project.yml or .git found); no project activated."
+    return (
+        f"No project root found from cwd={folder} (no .serena/project.yml or .git found below the home folder and the folders "
+        "for temporary files, which are never a project themselves); no project activated."
+    )

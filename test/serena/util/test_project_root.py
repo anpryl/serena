@@ -17,7 +17,16 @@ def test_a_shared_folder_is_no_project_but_the_projects_in_it_are(tmp_path: Path
     project = _make_project(shared / "project")
     (shared / "scratch").mkdir()
     monkeypatch.setenv(variable, str(shared))
-    monkeypatch.setattr("tempfile.tempdir", None)
 
     assert find_project_root(start=shared / "scratch") is None
+    assert find_project_root(start=project) == str(project)
+
+
+def test_a_project_is_found_without_a_home_folder_or_a_writable_temporary_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = _make_project(tmp_path.resolve() / "project")
+    monkeypatch.delenv("HOME")
+    monkeypatch.setattr("os.path.expanduser", lambda path: path)
+    monkeypatch.setattr("tempfile._get_default_tempdir", lambda *_: 1 / 0)
+    monkeypatch.setattr("tempfile.tempdir", None)
+
     assert find_project_root(start=project) == str(project)

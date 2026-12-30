@@ -600,6 +600,21 @@ class TestTrust:
 
         assert run_router(tmp_path, scenario, config=config) == runs_command
 
+    def test_a_project_elsewhere_runs_its_own_programs_for_a_client_of_protocol_2026_07_28_without_further_requests(
+        self, tmp_path: Path
+    ) -> None:
+        harness = RouterHarness(tmp_path, launch_in="main", config=TRUST_ALL_CONFIG)
+        marker = harness.make_activation_marker(harness.sibling)
+
+        async def main() -> dict[str, Any]:
+            async with harness.opened_by_claude_code():
+                return await harness.call_as_claude_code("find_symbol", harness.sibling, name_path_pattern="sib_only")
+
+        result = asyncio.run(asyncio.wait_for(main(), timeout=300))
+
+        assert result.get("resultType") != "input_required" and not result.get("isError"), result
+        assert marker.exists()
+
     def test_the_routers_untrusted_option_makes_every_child_untrusted(self, tmp_path: Path) -> None:
         async def scenario(router: RouterHarness) -> bool:
             main_marker = router.make_activation_marker(router.main)
