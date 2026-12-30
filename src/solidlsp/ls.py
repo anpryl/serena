@@ -222,8 +222,8 @@ class LSPFileBuffer:
                         }
                     )
                 finally:
-                    self._is_open_in_ls = False
                     self.version += 1  # for the text sent if the file is opened again
+                    self._is_open_in_ls = False  # (last, as the buffer can be replaced from now on)
 
     def ensure_open_in_ls(self) -> None:
         """
@@ -1574,7 +1574,7 @@ class SolidLanguageServer(ABC):
                     with self._open_file_buffers_lock:
                         if fb.ref_count == 0 and not fb.is_open_in_ls and self.open_file_buffers.get(uri) is fb:
                             del self.open_file_buffers[uri]
-                            self._next_document_versions[uri] = fb.version
+                            self._next_document_versions[uri] = fb.version + 1
 
     @contextmanager
     def _open_file_context(

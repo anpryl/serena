@@ -418,3 +418,20 @@ def test_symbols_of_an_edit_that_was_given_up_are_not_cached(tmp_path, monkeypat
     SolidLanguageServer._get_raw_document_symbols(language_server, "main.py", buffer)
 
     cache.put.assert_not_called()
+
+
+def test_a_closed_buffer_already_has_a_version_that_was_not_sent(tmp_path) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    buffer.ref_count = 0
+    versions_seen_as_closed = []
+
+    class ObservedBuffer(LSPFileBuffer):
+        def __setattr__(self, name: str, value: object) -> None:
+            super().__setattr__(name, value)
+            if name == "_is_open_in_ls" and value is False:
+                versions_seen_as_closed.append(self.version)
+
+    buffer.__class__ = ObservedBuffer
+    buffer.close()
+
+    assert versions_seen_as_closed == [1]
