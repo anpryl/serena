@@ -89,6 +89,7 @@ def test_a_replaced_script_is_served_by_the_server_of_its_present_shebang_line(t
     script.write_text("#!/usr/bin/env bash\n")
     resolver = LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig(), project_root=str(tmp_path))
     assert resolver.resolve("deploy") == LanguageServerId.BASH
+    assert not LanguageServerId.PYTHON.get_source_fn_matcher().is_relevant_file(str(script))
 
     # a replacement that keeps the modification time, as `cp -p` and `rsync -t` do
     modification_time = script.stat().st_mtime_ns
@@ -98,3 +99,4 @@ def test_a_replaced_script_is_served_by_the_server_of_its_present_shebang_line(t
     replacement.replace(script)
 
     assert resolver.resolve("deploy") == LanguageServerId.PYTHON
+    assert LanguageServerId.PYTHON.get_source_fn_matcher().is_relevant_file(str(script))

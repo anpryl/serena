@@ -2,7 +2,6 @@
 
 import logging
 import os
-import stat
 from typing import TYPE_CHECKING, Any
 
 from solidlsp.ls_config import FilenameMatcher, LanguageServerIdLike, LanguageServerRegistry
@@ -51,8 +50,6 @@ class LanguageServerResolver:
         self._candidates_by_suffix: dict[str, list[LanguageServerIdLike]] | None = None
         self._reported_ties: set[tuple[str, str]] = set()
         self._shebang_candidates = [ls_id for ls_id in self._candidates if ls_id.get_source_fn_matcher().shebang_interpreters]
-        self._shebang_interpreters: dict[str, tuple[tuple[int, ...], str | None]] = {}
-        """by path, the state of the file when it was read, and the interpreter that its shebang line named"""
 
     @classmethod
     def _read_configured_extensions(
@@ -91,29 +88,12 @@ class LanguageServerResolver:
         :return: the candidates, by descending priority, whose interpreter the shebang line of the file names; none if
             the file's name has an extension
         """
-        if self._project_root is None or os.path.splitext(os.path.basename(relative_path))[1]:
+        if self._project_root is None or not self._shebang_candidates:
             return []
-        interpreter = self._get_shebang_interpreter(os.path.join(self._project_root, relative_path))
+        interpreter = FilenameMatcher.shebang_interpreter_of(os.path.join(self._project_root, relative_path))
         if interpreter is None:
             return []
         return [ls_id for ls_id in self._shebang_candidates if interpreter in ls_id.get_source_fn_matcher().shebang_interpreters]
-
-    def _get_shebang_interpreter(self, path: str) -> str | None:
-        """
-        :return: the interpreter that the file's shebang line names, or None if there is none. The file is read again only
-            after it changed, as every poll for changed files asks for every file without an extension.
-        """
-        try:
-            status = os.stat(path)
-        except OSError:
-            return None
-        if not stat.S_ISREG(status.st_mode):
-            return None
-        state = (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
-        known = self._shebang_interpreters.get(path)
-        if known is None or known[0] != state:
-            known = self._shebang_interpreters[path] = state, FilenameMatcher.read_shebang_interpreter(path)
-        return known[1]
 
     def resolve(self, relative_path: str) -> LanguageServerIdLike | None:
         """

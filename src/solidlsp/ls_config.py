@@ -9,13 +9,14 @@ import importlib
 import logging
 import os
 import re
+import stat
 import threading
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, Self
+from typing import TYPE_CHECKING, ClassVar, Protocol, Self
 
 if TYPE_CHECKING:
     from solidlsp import SolidLanguageServer
@@ -26,6 +27,8 @@ log = logging.getLogger(__name__)
 class FilenameMatcher:
     _SHEBANG_READ_BYTES = 256
     """bytes of an extensionless file read to look for a shebang line — `#!` plus an interpreter path fits comfortably"""
+    _known_shebang_interpreters: ClassVar[dict[str, tuple[tuple[int, ...], str | None]]] = {}
+    """by path, the state of the file when it was read, and the interpreter that its shebang line named"""
 
     def __init__(self, *file_extensions: str, case_sensitive: bool = True, shebang_interpreters: Sequence[str] = ()) -> None:
         """
@@ -40,8 +43,6 @@ class FilenameMatcher:
         self._file_extensions = list(set(file_extensions)) if case_sensitive else list(set(ext.lower() for ext in file_extensions))
         self._case_sensitive = case_sensitive
         self._shebang_interpreters = tuple(shebang_interpreters)
-        self._shebang_verdicts: dict[str, tuple[float, bool]] = {}
-        """cache of shebang sniffs, absolute path -> (mtime, verdict): a traversal asks about the same file more than once"""
         # Snapshot of the initial configuration, used by ``reset``. Relevant for matchers that are
         # per-language singletons (``Language.get_source_fn_matcher`` is ``@cache``d): extensions added
         # via ``add_extensions`` for one project must not leak into the next, so the singleton is reset
@@ -118,24 +119,32 @@ class FilenameMatcher:
         their name. Anything with an extension is decided by the extension alone; a path that does not exist (a bare
         filename among them) or is not a file cannot be read and does not match.
         """
-        if not self._shebang_interpreters or os.path.splitext(os.path.basename(path))[1]:
-            return False
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            return False  # not an existing path (a bare filename, a directory that vanished): nothing to sniff
-        if not os.path.isfile(path):
-            return False
-        cached = self._shebang_verdicts.get(path)
-        if cached is not None and cached[0] == mtime:
-            return cached[1]
-        verdict = self.read_shebang_interpreter(path) in self._shebang_interpreters
-        self._shebang_verdicts[path] = (mtime, verdict)
-        return verdict
+        return bool(self._shebang_interpreters) and self.shebang_interpreter_of(path) in self._shebang_interpreters
 
     @classmethod
-    def read_shebang_interpreter(cls, fn: str) -> str | None:
-        """The interpreter a file's shebang line names, versionless (`python3.12` -> `python`), or None without one."""
+    def shebang_interpreter_of(cls, path: str) -> str | None:
+        """
+        :param path: the path of a file, absolute or relative to the working directory
+        :return: the interpreter that the shebang line of an existing file without an extension names, versionless
+            (`python3.12` -> `python`), else None. The file is read again only after it changed, since every poll for
+            changed files asks for every file without an extension.
+        """
+        if os.path.splitext(os.path.basename(path))[1]:
+            return None
+        try:
+            status = os.stat(path)
+        except OSError:
+            return None  # not an existing path (a bare filename, a directory that vanished): nothing to sniff
+        if not stat.S_ISREG(status.st_mode):
+            return None
+        state = (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
+        known = cls._known_shebang_interpreters.get(path)
+        if known is None or known[0] != state:
+            known = cls._known_shebang_interpreters[path] = state, cls._read_shebang_interpreter(path)
+        return known[1]
+
+    @classmethod
+    def _read_shebang_interpreter(cls, fn: str) -> str | None:
         try:
             with open(fn, "rb") as f:
                 first_line = f.readline(cls._SHEBANG_READ_BYTES)
