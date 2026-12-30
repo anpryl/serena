@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from serena.config.serena_config import SerenaConfig
@@ -66,3 +68,16 @@ def test_extensions_configured_in_a_servers_file_filter_resolve_to_it_before_it_
     assert resolver.resolve("bin/run.cgi") == LanguageServerId.PERL
     assert resolver.resolve("modules/views.module") == LanguageServerId.PHP
     assert {".cgi", ".module"} <= set(resolver.code_extensions())
+
+
+def test_a_script_without_an_extension_is_served_by_the_server_of_its_shebang_line(tmp_path: Path) -> None:
+    (tmp_path / "deploy").write_text("#!/usr/bin/env bash\n")
+    (tmp_path / "check").write_text("#!/usr/bin/env python3\n")
+    (tmp_path / "LICENSE").write_text("Just prose.\n")
+    (tmp_path / "notes.txt").write_text("#!/bin/bash\n")
+    resolver = LanguageServerResolver(LanguageServerRegistry.get_instance(), SerenaConfig(), project_root=str(tmp_path))
+
+    assert resolver.resolve("deploy") == LanguageServerId.BASH
+    assert resolver.resolve(str(tmp_path / "check")) == LanguageServerId.PYTHON
+    assert resolver.resolve("LICENSE") is None
+    assert resolver.resolve("notes.txt") is None

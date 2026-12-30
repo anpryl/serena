@@ -366,6 +366,7 @@ class SerenaMCPFactory:
         project_registry: bool | None = None,
         read_only_config: bool | None = None,
         untrusted: bool = False,
+        headless: bool = False,
     ) -> FastMCP:
         """
         Create an MCP server with process-isolated SerenaAgent to prevent asyncio contamination.
@@ -387,9 +388,13 @@ class SerenaMCPFactory:
         :param read_only_config: whether to forbid writing the configuration file, overriding the configuration setting
             (a value of False cannot make writable a file whose own ``read_only_config`` is set)
         :param untrusted: whether to treat every project as untrusted in this process
+        :param headless: if True, apply the config's headless-mode overrides (disable the web dashboard and
+            GUI log window, and disable JetBrains IDE auto-launch)
         """
         try:
             config = SerenaConfig.from_config_file()
+            if headless:
+                config.with_headless_mode_overrides()
 
             # update configuration with the provided parameters
             if enable_web_dashboard is not None:

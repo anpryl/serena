@@ -15,10 +15,11 @@ log = logging.getLogger(__name__)
 class LanguageServerResolver:
     """
     Maps a file to the language server that serves it, from the file's name, the source file matchers of the
-    registered language servers, the file extensions configured for them and their priorities only.
+    registered language servers, the file extensions configured for them and their priorities. The file itself is read
+    only if its name has no extension: such a script is mapped by its shebang line.
 
     The candidates are the registered language servers with a positive priority. A file is served by the candidate
-    with the highest priority that accepts the file's name; candidates of equal priority are ordered as in the registry.
+    with the highest priority that accepts the file; candidates of equal priority are ordered as in the registry.
     """
 
     _FILE_FILTER_SETTING = "file_filter"
@@ -27,14 +28,21 @@ class LanguageServerResolver:
     """
 
     def __init__(
-        self, registry: LanguageServerRegistry, serena_config: "SerenaConfig", ls_specific_settings: dict[str, Any] | None = None
+        self,
+        registry: LanguageServerRegistry,
+        serena_config: "SerenaConfig",
+        ls_specific_settings: dict[str, Any] | None = None,
+        project_root: str | None = None,
     ) -> None:
         """
         :param registry: the registry whose language servers are the candidates
         :param serena_config: the configuration that determines the candidates' priorities
         :param ls_specific_settings: the language-server-specific settings that apply, by language server key; the
             extensions in a language server's `file_filter` setting are accepted in addition to its matcher's
+        :param project_root: the directory that the resolved relative paths are relative to; if None, files are mapped by
+            their names alone
         """
+        self._project_root = project_root
         priorities = {ls_id: serena_config.get_ls_priority(ls_id) for ls_id in registry.iter_registered_ls_ids()}
         self._priorities = {ls_id: priority for ls_id, priority in priorities.items() if priority > 0}
         self._candidates = sorted(self._priorities, key=lambda ls_id: -self._priorities[ls_id])
@@ -73,19 +81,30 @@ class LanguageServerResolver:
             self._candidates_by_suffix = index
         return index
 
+    def _match_shebang(self, relative_path: str) -> list[LanguageServerIdLike]:
+        """
+        :param relative_path: the path of a file
+        :return: the candidates, by descending priority, whose interpreter the shebang line of the file names; none if
+            the file's name has an extension
+        """
+        if self._project_root is None or os.path.splitext(os.path.basename(relative_path))[1]:
+            return []
+        abs_path = os.path.join(self._project_root, relative_path)
+        return [ls_id for ls_id in self._candidates if ls_id.get_source_fn_matcher().is_relevant_file(abs_path)]
+
     def resolve(self, relative_path: str) -> LanguageServerIdLike | None:
         """
-        :param relative_path: the path of a file; only its name is considered
-        :return: the language server that serves the file, or None if no candidate accepts the file's name
+        :param relative_path: the path of a file, relative to the project root or absolute
+        :return: the language server that serves the file, or None if no candidate accepts it
         """
         name = os.path.basename(relative_path)
         candidates = self._get_candidates_by_suffix().get(self._suffix(name), [])
-        matches = (ls_id for ls_id in candidates if self._accepts(ls_id, name))
-        chosen = next(matches, None)
-        if chosen is not None:
-            runner_up = next(matches, None)
-            if runner_up is not None and self._priorities[runner_up] == self._priorities[chosen]:
-                self._report_tie(chosen, runner_up, name)
+        matches = [ls_id for ls_id in candidates if self._accepts(ls_id, name)] or self._match_shebang(relative_path)
+        if not matches:
+            return None
+        chosen = matches[0]
+        if len(matches) > 1 and self._priorities[matches[1]] == self._priorities[chosen]:
+            self._report_tie(chosen, matches[1], name)
         return chosen
 
     def _report_tie(self, chosen: LanguageServerIdLike, runner_up: LanguageServerIdLike, name: str) -> None:

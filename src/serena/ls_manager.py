@@ -4,15 +4,17 @@ import logging
 import os
 import threading
 import time
+from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sensai.util.logging import LogTime
 
-from serena.config.serena_config import ProjectConfig, SerenaPaths
+from serena.config.serena_config import LanguageServerFileSystemSyncStrategy, ProjectConfig, SerenaPaths
 from serena.ls_resolver import LanguageServerResolver
 from solidlsp import SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig, LanguageServerIdLike
@@ -157,6 +159,11 @@ class LanguageServerManager:
     the time, in seconds, after a failed start during which calls for the language raise the start's error
     """
 
+    _IDLE_CHECK_INTERVAL = 60.0
+    """
+    the time, in seconds, between two checks for language servers that have been idle for longer than the idle shutdown timeout
+    """
+
     @dataclass(frozen=True)
     class _StartFailure:
         error: Exception
@@ -172,11 +179,15 @@ class LanguageServerManager:
         resolver: LanguageServerResolver,
         language_server_factory: LanguageServerFactory,
         project: "Project",
+        idle_shutdown_timeout: float | None = None,
     ) -> None:
         """
         :param resolver: the resolver that chooses the language server for a file
         :param language_server_factory: the factory that creates the language servers
         :param project: the project the language servers serve
+        :param idle_shutdown_timeout: the time, in seconds, after which a language server that has not been used is stopped
+            (saving its cache); it is started again when a file next needs it. No server is stopped while the servers are
+            marked as in use (see `in_use`). If None, language servers are never stopped for being idle.
         """
         self._resolver = resolver
         self._language_server_factory = language_server_factory
@@ -193,6 +204,13 @@ class LanguageServerManager:
         self._is_stopped = False
         self._last_cache_save_time: float | None = None
         self._file_change_notifier = LanguageServerFileChangeNotifier(project, self)
+
+        self._idle_shutdown_timeout = idle_shutdown_timeout
+        self._last_usage_times: dict[LanguageServerIdLike, float] = {}
+        self._num_uses_in_progress = 0
+        self._idle_checks_ended = threading.Event()
+        if idle_shutdown_timeout is not None:
+            threading.Thread(target=self._stop_idle_language_servers_periodically, name="LSIdleShutdown", daemon=True).start()
 
     def _resolve(self, relative_path: str) -> LanguageServerIdLike | None:
         if self._project.is_ignored_path(relative_path):
@@ -228,7 +246,41 @@ class LanguageServerManager:
             return None
         with self._lock:
             ls = self._running.get(ls_id)
-        return ls if ls is not None and ls.is_running() else None
+            if ls is None or not ls.is_running():
+                return None
+            self._last_usage_times[ls_id] = time.monotonic()
+            return ls
+
+    @contextmanager
+    def in_use(self) -> Iterator[None]:
+        """
+        Marks the managed language servers as in use for the duration of the context, during which none of them
+        is stopped for being idle (e.g. while a tool is being executed). The servers used within the context are
+        considered last used when it ends.
+        """
+        with self._lock:
+            self._num_uses_in_progress += 1
+            start_time = time.monotonic()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._num_uses_in_progress -= 1
+                end_time = time.monotonic()
+                for ls_id, last_usage_time in self._last_usage_times.items():
+                    if last_usage_time >= start_time:
+                        self._last_usage_times[ls_id] = end_time
+
+    def _stop_idle_language_servers_periodically(self) -> None:
+        assert self._idle_shutdown_timeout is not None
+        while not self._idle_checks_ended.wait(self._IDLE_CHECK_INTERVAL):
+            with self._lock:
+                if self._num_uses_in_progress > 0:
+                    continue
+                for ls_id, ls in self._running.items():
+                    if ls.is_running() and time.monotonic() - self._last_usage_times[ls_id] > self._idle_shutdown_timeout:
+                        log.info(f"Language server for language {ls_id} has been idle for more than {self._idle_shutdown_timeout} s")
+                        self._stop_language_server(ls, save_cache=True)
 
     def _request_start(self, ls_id: LanguageServerIdLike) -> "Future[SolidLanguageServer]":
         """
@@ -243,6 +295,7 @@ class LanguageServerManager:
             # the running server, or the start in progress
             ls = self._running.get(ls_id)
             if ls is not None and ls.is_running():
+                self._last_usage_times[ls_id] = time.monotonic()
                 running: Future[SolidLanguageServer] = Future()
                 running.set_result(ls)
                 return running
@@ -258,7 +311,7 @@ class LanguageServerManager:
                     raise LanguageServerStartFailed(ls_id, failure.error, retry_in)
 
             if ls is not None:
-                log.warning(f"Language server for language {ls_id.get_key()} is not running; restarting ...")
+                log.info(f"Language server for language {ls_id.get_key()} is not running; restarting ...")
             return self._start(ls_id, replaced=self._running.pop(ls_id, None))
 
     def _start(self, ls_id: LanguageServerIdLike, replaced: SolidLanguageServer | None) -> "Future[SolidLanguageServer]":
@@ -304,6 +357,7 @@ class LanguageServerManager:
                 is_stopped = self._is_stopped
                 if not is_stopped:
                     self._running[ls_id] = ls
+                    self._last_usage_times[ls_id] = time.monotonic()
                     self._failed.pop(ls_id, None)
             if is_stopped:
                 self._stop_language_server(ls)
@@ -439,8 +493,10 @@ class LanguageServerManager:
         log.info(f"Stopping language server for language {ls.ls_id} ...")
         ls.stop(shutdown_timeout=timeout)
 
-    def stop_all(self, save_cache: bool = False, timeout: float = 2.0) -> None:
+    def shutdown(self, save_cache: bool = False, timeout: float = 2.0) -> None:
         """
+        Shuts down this manager, which must not be used again afterwards.
+
         Stops all language servers, including the ones that exited but may have left processes behind and the ones
         whose start is still in progress, which may never return; a start in progress stops its server once started, and
         a server it creates only afterwards is never started.
@@ -448,6 +504,7 @@ class LanguageServerManager:
         :param save_cache: whether to save the cache before stopping
         :param timeout: timeout for shutdown of each language server
         """
+        self._idle_checks_ended.set()
         with self._lock:
             self._is_stopped = True
             servers = list(self._running.values())
@@ -484,10 +541,29 @@ class LanguageServerManager:
 
         :return: the number of individual file change events detected (0 if nothing changed).
         """
-        log.info("Polling file system for changes to source files ...")
-        num_changes = self._file_change_notifier.poll_and_notify()
-        log.info(f"File system polling complete; {num_changes} change events sent to language servers.")
-        return num_changes
+        with LogTime("File system synchronization", logger=log):
+            return self._file_change_notifier.poll_and_notify()
+
+    def send_project_file_events(self, events: list["LanguageServerFileChangeEvent"]) -> None:
+        """
+        Notifies the running language servers of the given events, which are assumed to have happened in the project.
+
+        :param events: the file change events to send
+        """
+        self._file_change_notifier.notify_external_events(events)
+
+
+@dataclass
+class LanguageServerFileChangeEvent:
+    """
+    Represents a file-related event that occurred in the project and should be sent to the language servers.
+    """
+
+    relative_path: str
+    """
+    the relative path within the project that changed
+    """
+    change_type: FileChangeType
 
 
 class LanguageServerFileChangeNotifier:
@@ -498,80 +574,63 @@ class LanguageServerFileChangeNotifier:
     def __init__(self, project: "Project", language_server_manager: LanguageServerManager, initial_poll: bool = True) -> None:
         self._project = project
         self._language_server_manager = language_server_manager
-        self._freshness_last_seen_mtimes: dict[str, float] | None = None
-        self._generation = 0
-        self._freshness_lock = threading.Lock()
+        if project.ls_file_system_sync_strategy == LanguageServerFileSystemSyncStrategy.FULL:
+            self._event_detector: LanguageServerFileChangeEventDetector = LanguageServerFileChangeEventDetectorFullTraversal(project)
+        elif project.ls_file_system_sync_strategy == LanguageServerFileSystemSyncStrategy.NONE:
+            self._event_detector = LanguageServerFileChangeEventDetectorNone(project)
+        else:
+            raise ValueError(f"Unsupported language-server file-system synchronization strategy: {project.ls_file_system_sync_strategy}")
 
         if initial_poll:
-            # Establish the baseline for the first poll; no notifications are sent on the first call.
-            with LogTime("Initialising file change notifier (polling for baseline)"):
+            # initialize change detection; full synchronization establishes its baseline on the first call
+            with LogTime("Initialising file change notifier"):
                 self.poll_and_notify()
 
     def get_source_file_snapshot(self) -> SourceFileSnapshot:
         """
-        :return: the source files found by the last poll
+        :return: the source files of the project, as far as change detection knows them
         """
-        with self._freshness_lock:
-            return SourceFileSnapshot(self._generation, tuple(self._freshness_last_seen_mtimes or {}))
+        return self._event_detector.get_source_file_snapshot()
 
     def poll_and_notify(self) -> int:
         """
         Detects source files that were changed, created or deleted on disk since the last call
-        and notifies every running language server of this project via the LSP
-        ``workspace/didChangeWatchedFiles`` notification.
+        and notifies every running language server of the respective events.
 
         This exists because Serena's own file and symbol tools notify the language server inline
         (via didOpen/didChange/didClose) when they edit a file, but edits made through any other
         channel (another editor, a second agent, a git checkout, a build step) are otherwise
         invisible to a warm language server, causing symbolic queries to answer from a stale index.
 
-        The set of files considered is exactly the set Serena itself tracks (see
-        :meth:`gather_source_files`), so no separate file-discovery logic has to be kept in sync.
-        The dominant cost is the directory walk plus one ``os.stat`` per tracked file; this is
-        intended to be called before symbolic tool invocations rather than on a timer.
-
         :return: the number of change events sent (0 if nothing changed, if no language server is
-            running yet, or on the first call, which only establishes the baseline).
+            running yet, or while full synchronization establishes its baseline).
         """
-        current: dict[str, float] = {}
-        for source_file in self._project.gather_source_files():
-            try:
-                stat = source_file.dir_entry.stat()
-                current[source_file.rel_path] = stat.st_mtime
-            except OSError:
-                continue
+        events = self._event_detector.detect_events()
+        if not events:
+            return 0
+        else:
+            self._notify(events)
+            return len(events)
 
-        # Read-diff-swap under the lock only; the filesystem walk above and the LSP notifications
-        # below stay outside it so concurrent callers do not serialize on I/O.
-        with self._freshness_lock:
-            previous = self._freshness_last_seen_mtimes
-            self._freshness_last_seen_mtimes = current
+    def notify_external_events(self, events: list[LanguageServerFileChangeEvent]) -> None:
+        """
+        Notifies the language servers of any file changes that were explicitly reported externally, i.e. outside of the
+        instance's own event detection.
+        """
+        self._event_detector.register_external_events(events)
+        self._notify(events)
 
-            if previous is None:
-                self._generation += 1
-                return 0
-
-            # compute the set of individual events (created, changed, deleted)
-            events: list[tuple[str, FileChangeType]] = []
-            for rel_path, mtime in current.items():
-                prev_mtime = previous.get(rel_path)
-                if prev_mtime is None:
-                    events.append((rel_path, FileChangeType.Created))
-                elif mtime > prev_mtime:
-                    events.append((rel_path, FileChangeType.Changed))
-            events.extend((rel_path, FileChangeType.Deleted) for rel_path in previous if rel_path not in current)
-
-            if not events:
-                return 0
-            self._generation += 1
-
-        # create the change didChangeWatchedFiles notification
+    def _notify(self, events: list[LanguageServerFileChangeEvent]) -> None:
+        # create parameters for the didChangeWatchedFiles notification
         changes: list[FileEvent] = [
-            {"uri": Path(self._project.project_root, rel_path).resolve().as_uri(), "type": change_type} for rel_path, change_type in events
+            {"uri": Path(self._project.project_root, e.relative_path).resolve().as_uri(), "type": e.change_type} for e in events
         ]
         params: DidChangeWatchedFilesParams = {"changes": changes}
-        created_paths = [rel_path for rel_path, change_type in events if change_type == FileChangeType.Created]
 
+        # determine paths of newly created files
+        created_paths = [e.relative_path for e in events if e.change_type == FileChangeType.Created]
+
+        # notify all language servers of the changes
         for ls in self._language_server_manager.iter_running_language_servers():
             # send the didChangeWatchedFiles notification to the language server
             try:
@@ -598,4 +657,121 @@ class LanguageServerFileChangeNotifier:
                 except Exception as e:
                     log.error(f"Failed to refresh newly created file {rel_path!r} in language server", exc_info=e)
 
-        return len(events)
+
+class LanguageServerFileChangeEventDetector(ABC):
+    """Detects source-file changes made outside Serena."""
+
+    @abstractmethod
+    def detect_events(self) -> list[LanguageServerFileChangeEvent]:
+        """
+        Detects file changes since the previous call.
+
+        :return: list of events
+        """
+
+    @abstractmethod
+    def register_external_events(self, events: list[LanguageServerFileChangeEvent]) -> None:
+        """
+        Registers file changes that were reported externally, i.e. outside of the instance's own event detection,
+        adapting the internal state of the detector accordingly.
+
+        :param events: the file change events to register
+        """
+
+    @abstractmethod
+    def get_source_file_snapshot(self) -> SourceFileSnapshot:
+        """
+        :return: the source files of the project according to the detector's state, which includes registered external
+            events; files are searched for only if the detector does not know any yet
+        """
+
+
+class LanguageServerFileChangeEventDetectorFullTraversal(LanguageServerFileChangeEventDetector):
+    """
+    Detects source file changes by comparing full file system snapshots.
+
+    The snapshots contain exactly the files returned by the project's source file discovery.
+    """
+
+    def __init__(self, project: "Project") -> None:
+        self._project = project
+        self._last_seen_mtimes: dict[str, float] | None = None
+        self._generation = 0
+        self._lock = threading.Lock()
+
+    def detect_events(self) -> list[LanguageServerFileChangeEvent]:
+        # gather the current source-file snapshot
+        current: dict[str, float] = {}
+        for source_file in self._project.gather_source_files():
+            try:
+                stat = source_file.dir_entry.stat()
+                current[source_file.rel_path] = stat.st_mtime
+            except OSError:
+                continue
+
+        # read, compare and replace snapshots under the lock only
+        with self._lock:
+            previous = self._last_seen_mtimes
+            self._last_seen_mtimes = current
+
+            if previous is None:
+                self._generation += 1
+                return []
+
+            events: list[LanguageServerFileChangeEvent] = []
+            for rel_path, mtime in current.items():
+                prev_mtime = previous.get(rel_path)
+                if prev_mtime is None:
+                    events.append(LanguageServerFileChangeEvent(rel_path, FileChangeType.Created))
+                elif mtime > prev_mtime:
+                    events.append(LanguageServerFileChangeEvent(rel_path, FileChangeType.Changed))
+            events.extend(
+                LanguageServerFileChangeEvent(rel_path, FileChangeType.Deleted) for rel_path in previous if rel_path not in current
+            )
+            if events:
+                self._generation += 1
+
+        return events
+
+    def register_external_events(self, events: list[LanguageServerFileChangeEvent]) -> None:
+        with self._lock:
+            if self._last_seen_mtimes is None:
+                return
+            for event in events:
+                try:
+                    relative_path = self._project.normalise_relative_path(event.relative_path)
+                    if event.change_type == FileChangeType.Created or event.change_type == FileChangeType.Changed:
+                        if self._project.is_ignored_path(relative_path, ignore_non_source_files=True, is_file=True):
+                            continue
+                        stat = os.stat(os.path.join(self._project.project_root, relative_path))
+                        self._last_seen_mtimes[relative_path] = stat.st_mtime
+                    elif event.change_type == FileChangeType.Deleted:
+                        self._last_seen_mtimes.pop(relative_path, None)
+                except Exception as e:
+                    log.warning(f"Failed to register external file change event for {event.relative_path}: {e}", exc_info=e)
+            self._generation += 1
+
+    def get_source_file_snapshot(self) -> SourceFileSnapshot:
+        if self._last_seen_mtimes is None:
+            self.detect_events()
+        with self._lock:
+            return SourceFileSnapshot(self._generation, tuple(self._last_seen_mtimes or {}))
+
+
+class LanguageServerFileChangeEventDetectorNone(LanguageServerFileChangeEventDetector):
+    """
+    A detector which does not detect any changes. The source files it reports are the ones that exist when they are first
+    asked for, updated only by registered external events.
+    """
+
+    def __init__(self, project: "Project") -> None:
+        self._source_files = LanguageServerFileChangeEventDetectorFullTraversal(project)
+
+    def detect_events(self) -> list[LanguageServerFileChangeEvent]:
+        return []
+
+    def register_external_events(self, events: list[LanguageServerFileChangeEvent]) -> None:
+        self._source_files.register_external_events(events)
+
+    def get_source_file_snapshot(self) -> SourceFileSnapshot:
+        return self._source_files.get_source_file_snapshot()
