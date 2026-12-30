@@ -100,9 +100,16 @@ class CodeEditor(Generic[TSymbol], ABC):
             """
             # the last edit first, such that the ranges of the others stay valid
             for edit in sorted(text_edits, key=lambda e: (e["range"]["start"]["line"], e["range"]["start"]["character"]), reverse=True):
-                start, end = edit["range"]["start"], edit["range"]["end"]
-                start_pos = PositionInFile(start["line"], start["character"])
-                self.delete_text_between_positions(start_pos, PositionInFile(end["line"], end["character"]))
+                start_pos, end_pos = (
+                    PositionInFile(
+                        position["line"],
+                        TextUtils.utf16_offset_to_codepoint_offset(
+                            TextUtils.get_line(self.get_contents(), position["line"]), position["character"]
+                        ),
+                    )
+                    for position in (edit["range"]["start"], edit["range"]["end"])
+                )
+                self.delete_text_between_positions(start_pos, end_pos)
                 self.insert_text_at_position(start_pos, edit["newText"])
 
     class PlainEditedFile(EditedFile):

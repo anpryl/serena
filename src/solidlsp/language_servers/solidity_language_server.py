@@ -20,6 +20,7 @@ from solidlsp import ls_types
 from solidlsp.language_servers.common import RuntimeDependency, RuntimeDependencyCollection, build_npm_install_command
 from solidlsp.ls import LanguageServerDependencyProvider, LanguageServerDependencyProviderSinglePath, LSPConstants, SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig
+from solidlsp.ls_utils import TextUtils
 from solidlsp.settings import SolidLSPSettings
 
 log = logging.getLogger(__name__)
@@ -356,7 +357,7 @@ class SolidityLanguageServer(SolidLanguageServer):
         lines = contents.split("\n")
         end_position = {
             "line": len(lines) - 1,
-            "character": len(lines[-1]),
+            "character": TextUtils.codepoint_offset_to_utf16_offset(lines[-1], len(lines[-1])),
         }
 
         # any validation that finishes after this point may satisfy the fallback wait below

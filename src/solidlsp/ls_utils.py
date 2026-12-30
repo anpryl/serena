@@ -303,6 +303,41 @@ class TextUtils:
 
         return text_stepper.line_start_idx + col
 
+    @classmethod
+    def get_line(cls, text: str, line: int) -> str:
+        """
+        :return: the given 0-based line without its line terminator, or "" if the text has no such line (as at the position after
+            the last line, where text can be appended)
+        """
+        lines = cls.split_lines(text)
+        return lines[line] if 0 <= line < len(lines) else ""
+
+    @staticmethod
+    def utf16_offset_to_codepoint_offset(line_text: str, utf16_offset: int) -> int:
+        """
+        Converts a column in UTF-16 code units, as language servers count them, into an index into the line. They differ behind
+        characters outside the Basic Multilingual Plane, such as most emoji, which are two units.
+
+        :param line_text: the text of the line without its line terminator
+        :param utf16_offset: the 0-based column in UTF-16 code units; it can lie beyond the end of the line
+        :return: the 0-based column in code points; for a column inside a character, the one after that character
+        """
+        if line_text.isascii():
+            return utf16_offset
+        num_units = 0
+        for index, char in enumerate(line_text):
+            if num_units >= utf16_offset:
+                return index
+            num_units += 2 if ord(char) > 0xFFFF else 1
+        return len(line_text) + max(utf16_offset - num_units, 0)
+
+    @staticmethod
+    def codepoint_offset_to_utf16_offset(line_text: str, codepoint_offset: int) -> int:
+        """
+        The inverse of :meth:`utf16_offset_to_codepoint_offset`, for positions that are passed to a language server.
+        """
+        return codepoint_offset + sum(1 for char in line_text[:codepoint_offset] if ord(char) > 0xFFFF)
+
     @staticmethod
     def delete_text_between_positions(text: str, start_line: int, start_col: int, end_line: int, end_col: int) -> tuple[str, str]:
         """

@@ -226,10 +226,9 @@ class NixLanguageServer(SolidLanguageServer):
 
         line = lines[end_line]
 
-        # Check if there's a semicolon immediately after the current range end. The column is used as a string
-        # index, as Serena's symbol bodies and editor use it; converted from UTF-16 here alone, a write-back of a
-        # body after an astral character would delete the character after the semicolon.
-        if end_char < len(line) and line[end_char] == ";":
+        # Check if there's a semicolon immediately after the current range end.
+        end_index = _utf16_column_to_index(line, end_char)
+        if line[end_index : end_index + 1] == ";":
             # Extend range to include the semicolon
             new_range = {"start": range_info["start"], "end": {"line": end_line, "character": end_char + 1}}
 
