@@ -118,6 +118,7 @@ class LSPFileBuffer:
         self._read_file_state: tuple[int, ...] | None = None
         self._contents: str | None = None
         self._has_unsaved_contents = False
+        self._num_contents_set = 0
         self._passed_to_ls: tuple[str, tuple[int, ...] | None] | None = None
         self._ls_notification_lock = threading.RLock()
         self.version = version
@@ -241,6 +242,7 @@ class LSPFileBuffer:
         """
         self._contents = new_contents
         self._has_unsaved_contents = True
+        self._num_contents_set += 1
 
     @property
     def content_hash(self) -> str:
@@ -251,13 +253,14 @@ class LSPFileBuffer:
             self._hashed_contents = hashed_contents
         return hashed_contents[1]
 
-    def revision(self) -> tuple[str, tuple[int, ...]]:
+    def revision(self) -> tuple[str, int, tuple[int, ...]]:
         """
         :return: a value that stays equal only while neither the contents nor the file on disk are written to, not even with
             the contents they had before
         """
         status = self.abs_path.stat()
-        return self.content_hash, (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
+        file_state = (status.st_mtime_ns, status.st_ctime_ns, status.st_ino, status.st_size)
+        return self.content_hash, self._num_contents_set, file_state
 
     def split_lines(self) -> list[str]:
         """Splits the contents of the file into lines."""
@@ -2020,7 +2023,7 @@ class SolidLanguageServer(ABC):
         with self._open_file_context(relative_file_path, file_buffer=file_data, open_in_ls=False) as fd:
             # check for cached result
             revision = fd.revision()
-            content_hash, _ = revision
+            content_hash = revision[0]
             response = self._raw_document_symbols_cache.get_value(relative_file_path, content_hash)
             if response is not None:
                 return response
@@ -2100,7 +2103,7 @@ class SolidLanguageServer(ABC):
         with self._open_file_context(relative_file_path, file_buffer, open_in_ls=False) as file_data:
             # check if the desired result is cached
             revision = file_data.revision()
-            content_hash, _ = revision
+            content_hash = revision[0]
             document_symbols = self._document_symbols_cache.get_value(relative_file_path, content_hash)
             if document_symbols is not None:
                 return document_symbols

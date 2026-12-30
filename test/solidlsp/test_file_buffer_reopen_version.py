@@ -209,3 +209,14 @@ def test_an_edit_reaches_a_language_server_that_does_not_open_the_file(tmp_path)
     buffer.apply_edit("x = 2\n")
 
     assert notify.did_change_text_document.call_args.args[0]["contentChanges"] == [{"text": "x = 2\n"}]
+
+
+def test_contents_changed_and_changed_back_are_another_revision(tmp_path) -> None:
+    buffer = _buffer(tmp_path, MagicMock())
+    revision = buffer.revision()
+    assert buffer.revision() == revision
+
+    buffer.contents = "x = 2\n"
+    buffer.contents = "x = 1\n"
+
+    assert buffer.revision() != revision
