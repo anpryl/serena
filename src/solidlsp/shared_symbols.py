@@ -210,6 +210,13 @@ class SharedSymbols:
         context = [self._FORMAT_VERSION, "go", repr(self._answer_version), self._executable]
         return json.dumps(context), (path, self._digest(contents))
 
+    def _get_identity(self, context: str, key: tuple[str, bytes]) -> list[str]:
+        """
+        :return: what an entry says it is the answer for, as a damaged database can return another one than the requested one
+        """
+        path, content = key
+        return [self._digest(context).hex(), path, content.hex()]
+
     @staticmethod
     def _digest(text: str) -> bytes:
         return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).digest()
@@ -233,11 +240,12 @@ class SharedSymbols:
             return None
         symbols, was_used_today = found
         try:
-            answer = json.loads(zlib.decompress(symbols))
-        except (zlib.error, ValueError) as e:
+            identity, answer = json.loads(zlib.decompress(symbols))
+        except (zlib.error, ValueError, TypeError) as e:
             log.warning("Ignoring an unreadable shared entry for %s", relative_path, exc_info=e)
             return None
-        if not isinstance(answer, list):
+        if identity != self._get_identity(context, key) or not isinstance(answer, list):
+            log.warning("Ignoring a shared entry that is not the one of %s", relative_path)
             return None
         if not was_used_today:
             with self._pending_lock:
@@ -266,8 +274,9 @@ class SharedSymbols:
         context, key = context_and_key
         if not self._is_unchanged_since_server_start(key[0]):
             return
+        entry = f"[{json.dumps(self._get_identity(context, key))}, {serialised}]"
         with self._pending_lock:
-            self._pending.setdefault(context, ({}, set()))[0][key] = zlib.compress(serialised.encode("utf-8", errors="surrogatepass"))
+            self._pending.setdefault(context, ({}, set()))[0][key] = zlib.compress(entry.encode("utf-8", errors="surrogatepass"))
 
     def _is_unchanged_since_server_start(self, relative_path: str) -> bool:
         """
@@ -277,7 +286,10 @@ class SharedSymbols:
         # a folder that is moved in place of another one keeps the times of its files, but not its own
         path_and_folders = [relative_path, *(folder.as_posix() for folder in Path(relative_path).parents if folder.name)]
         latest_time_ns = self._server_start_time_ns - self._CLOCK_TOLERANCE_NS
-        return all((self._project_root / path).stat().st_ctime_ns < latest_time_ns for path in path_and_folders)
+        try:
+            return all((self._project_root / path).stat().st_ctime_ns < latest_time_ns for path in path_and_folders)
+        except OSError:  # e.g. deleted in the meantime
+            return False
 
     def _iter_checkout_specific_texts(self) -> Iterator[str]:
         yield "file://"

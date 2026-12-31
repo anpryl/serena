@@ -111,6 +111,29 @@ def test_a_damaged_entry_or_database_costs_only_the_answer(share, database: Path
     third.close()
 
 
+@pytest.mark.parametrize("damaged_column", ["path", "content", "context_id"])
+def test_an_entry_of_another_file_is_not_taken_for_the_requested_one(share, database: Path, damaged_column: str) -> None:
+    first = share("first")
+    first.put("a.go", "package a", _answer())
+    first.close()
+    requested = {
+        "path": ("b.go", "package a", {}),
+        "content": ("a.go", "package b", {}),
+        "context_id": ("a.go", "package a", {"version": 2}),
+    }
+    path, contents, other = requested[damaged_column]
+    second = share("second", **other)
+    second.put(path, contents, _answer("g"))
+    second.close()
+    with sqlite3.connect(database) as connection:
+        ((first_answer,), _) = connection.execute("SELECT symbols FROM entry ORDER BY rowid").fetchall()
+        connection.execute("UPDATE entry SET symbols = ?", (first_answer,))
+    connection.close()
+
+    assert share("third").get("a.go", "package a") == _answer()
+    assert share("third", **other).get(path, contents) is None
+
+
 def test_a_database_that_another_process_locks_for_a_while_is_used_again(share, database: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(SharedSymbolStore, "_LOCK_TIMEOUT", 0.01)
     first = share("first")
@@ -247,6 +270,17 @@ def test_files_behind_a_link_or_with_an_undecodable_name_are_not_shared(share, t
     symbols.put("real/a.go", "package a", _answer())
     symbols.close()
     assert share("second").get("real/a.go", "package a") == _answer()
+
+
+def test_a_file_that_disappears_costs_only_its_own_entry(share, tmp_path: Path) -> None:
+    first = share("first")
+    first.put("a.go", "package a", _answer())
+    SharedSymbols.put(first, "deleted.go", "package a", _answer())
+    first.put("b.go", "package a", _answer())
+    first.close()
+
+    second = share("second")
+    assert [second.get(path, "package a") is not None for path in ("a.go", "deleted.go", "b.go")] == [True, False, True]
 
 
 def test_a_folder_moved_in_place_of_another_one_counts_as_changed(tmp_path: Path, database: Path) -> None:
