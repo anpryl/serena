@@ -32,6 +32,12 @@ logging.configure(level=PYTEST_LOG_LEVEL)
 
 log = logging.getLogger(__name__)
 
+os.environ["BROWSER"] = "true"
+"""
+the command that Python's `webbrowser` uses to open a page, also in the processes that tests start: a Serena without a configuration
+opens its dashboard, which must not reach the browser of the person who runs the tests
+"""
+
 
 def pytest_configure(config: pytest.Config) -> None:
     if os.getenv("PYCHARM_HOSTED") == "1":
