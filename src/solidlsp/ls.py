@@ -64,6 +64,7 @@ from solidlsp.settings import SolidLSPSettings
 from solidlsp.shared_symbols import SharedSymbols
 from solidlsp.util.cache import RelativePathCache
 from solidlsp.util.pickle_util import SafePickleLoader
+from solidlsp.util.watched_files import WatchedFiles
 
 if TYPE_CHECKING:
     from serena.util.text_utils import MatchedConsecutiveLines
@@ -689,6 +690,7 @@ class SolidLanguageServer(ABC):
         )
 
         self._start_time_ns = 0
+        self._watched_files = WatchedFiles()
         self.server_started = False
         if config.trace_lsp_communication:
 
@@ -1183,6 +1185,28 @@ class SolidLanguageServer(ABC):
         if the LS is not fully initialized yet.
         """
         return 2
+
+    def _register_watched_files(self, registration_params: dict[str, Any]) -> None:
+        """
+        Adds the files other than source files that the server asked to watch.
+
+        :param registration_params: the parameters of the server's `client/registerCapability` request
+        """
+        fn_matcher = self.get_source_fn_matcher()
+        self._watched_files.register(registration_params, is_relevant=lambda path: not fn_matcher.is_relevant_file(path))
+
+    def notify_watched_file_changes(self) -> int:
+        """
+        Notifies the server of the changes to files other than source files that it asked to watch, e.g. the build configuration
+        from which it loaded the project. They are reported even if the project ignores them.
+
+        :return: the number of reported changes
+        """
+        events = self._watched_files.detect_events()
+        if events:
+            log.info("Notifying the language server of changes to %s", [event["uri"] for event in events])
+            self.server.notify.did_change_watched_files({"changes": events})
+        return len(events)
 
     def notify_files_created(self, relative_file_paths: Sequence[str]) -> None:
         """
@@ -2116,6 +2140,8 @@ class SolidLanguageServer(ABC):
             shared_response = shared_symbols.get(relative_file_path, contents) if shared_symbols is not None else None
 
             # no cached result, query language server
+            if not shared_response:
+                self.notify_watched_file_changes()
             response = shared_response or self._request_raw_document_symbols(relative_file_path, file_data=fd)
 
             # Only cache non-empty results. An empty or None response can occur when the language server

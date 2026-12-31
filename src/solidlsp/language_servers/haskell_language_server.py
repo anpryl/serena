@@ -311,6 +311,7 @@ class HaskellLanguageServer(SolidLanguageServer):
 
         def register_capability_handler(params: dict) -> None:
             """Handle dynamic capability registration from HLS"""
+            self._register_watched_files(params)
             if "registrations" in params:
                 for registration in params.get("registrations", []):
                     method = registration.get("method", "")

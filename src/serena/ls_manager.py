@@ -605,12 +605,27 @@ class LanguageServerFileChangeNotifier:
         :return: the number of change events sent (0 if nothing changed, if no language server is
             running yet, or while full synchronization establishes its baseline).
         """
+        # report the build configuration first, as it can decide how a language server treats a new source file
+        num_watched_file_changes = self._notify_watched_file_changes()
+
         events = self._event_detector.detect_events()
-        if not events:
-            return 0
-        else:
+        if events:
             self._notify(events)
-            return len(events)
+        return num_watched_file_changes + len(events)
+
+    def _notify_watched_file_changes(self) -> int:
+        """
+        Notifies each language server of the changes to further files that it asked to watch.
+
+        :return: the number of changes
+        """
+        num_changes = 0
+        for ls in self._language_server_manager.iter_running_language_servers():
+            try:
+                num_changes += ls.notify_watched_file_changes()
+            except Exception as e:
+                log.error("Failed to notify language server of changes to the files it watches", exc_info=e)
+        return num_changes
 
     def notify_external_events(self, events: list[LanguageServerFileChangeEvent]) -> None:
         """
