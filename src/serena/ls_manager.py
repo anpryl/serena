@@ -602,30 +602,24 @@ class LanguageServerFileChangeNotifier:
         channel (another editor, a second agent, a git checkout, a build step) are otherwise
         invisible to a warm language server, causing symbolic queries to answer from a stale index.
 
-        :return: the number of change events sent (0 if nothing changed, if no language server is
+        :return: the number of change events sent for source files (0 if nothing changed, if no language server is
             running yet, or while full synchronization establishes its baseline).
         """
-        # report the build configuration first, as it can decide how a language server treats a new source file
-        num_watched_file_changes = self._notify_watched_file_changes()
-
+        self._notify_watched_file_changes()
         events = self._event_detector.detect_events()
-        if events:
+        if not events:
+            return 0
+        else:
             self._notify(events)
-        return num_watched_file_changes + len(events)
+            return len(events)
 
-    def _notify_watched_file_changes(self) -> int:
+    def _notify_watched_file_changes(self) -> None:
         """
-        Notifies each language server of the changes to further files that it asked to watch.
-
-        :return: the number of changes
+        Notifies each language server of the changes to further files that it asked to watch. This must precede the notification
+        of new source files, as the build configuration can decide how a language server treats them.
         """
-        num_changes = 0
         for ls in self._language_server_manager.iter_running_language_servers():
-            try:
-                num_changes += ls.notify_watched_file_changes()
-            except Exception as e:
-                log.error("Failed to notify language server of changes to the files it watches", exc_info=e)
-        return num_changes
+            ls.notify_watched_file_changes()
 
     def notify_external_events(self, events: list[LanguageServerFileChangeEvent]) -> None:
         """
@@ -633,6 +627,7 @@ class LanguageServerFileChangeNotifier:
         instance's own event detection.
         """
         self._event_detector.register_external_events(events)
+        self._notify_watched_file_changes()
         self._notify(events)
 
     def _notify(self, events: list[LanguageServerFileChangeEvent]) -> None:

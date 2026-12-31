@@ -3,11 +3,12 @@ A language server is told of each change to the files that it asked to watch by 
 """
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
 
-from solidlsp.lsp_protocol_handler.lsp_types import FileChangeType
+from solidlsp.lsp_protocol_handler.lsp_types import FileChangeType, FileEvent
 from solidlsp.util.watched_files import WatchedFiles
 
 
@@ -16,63 +17,114 @@ def _register(watched_files: WatchedFiles, *patterns: object, method: str = "wor
     watched_files.register({"registrations": [registration]}, is_relevant=lambda path: not path.endswith(".hs"))
 
 
-def test_each_change_is_reported_once(tmp_path: Path) -> None:
-    path = tmp_path / "p.cabal"
+def _get_reported(watched_files: WatchedFiles) -> list[FileEvent]:
+    reported: list[FileEvent] = []
+    watched_files.report_changes(reported.extend)
+    return reported
+
+
+def _changed(path: Path) -> list[FileEvent]:
+    return [{"uri": path.as_uri(), "type": FileChangeType.Changed}]
+
+
+@pytest.fixture
+def path(tmp_path: Path) -> Path:
+    path = tmp_path / "with [brackets]" / "p.cabal"
+    path.parent.mkdir()
     path.write_text("a")
+    return path
+
+
+@pytest.fixture
+def watched_files(path: Path) -> WatchedFiles:
+    """
+    Watches the path, whose present state is reported.
+    """
     watched_files = WatchedFiles()
     _register(watched_files, str(path))
-    watched_files.detect_events()
-    assert watched_files.detect_events() == []
+    _get_reported(watched_files)
+    return watched_files
 
+
+def test_each_change_is_reported_once(watched_files: WatchedFiles, path: Path) -> None:
+    assert _get_reported(watched_files) == []
     path.write_text("ab")
-    assert watched_files.detect_events() == [{"uri": path.as_uri(), "type": FileChangeType.Changed}]
+    assert _get_reported(watched_files) == _changed(path)
+    assert _get_reported(watched_files) == []
+
+
+def test_a_missing_file_is_reported_once_it_exists_again(watched_files: WatchedFiles, path: Path) -> None:
     path.unlink()
-    assert watched_files.detect_events() == [{"uri": path.as_uri(), "type": FileChangeType.Deleted}]
+    assert _get_reported(watched_files) == []
     path.write_text("a")
-    assert watched_files.detect_events() == [{"uri": path.as_uri(), "type": FileChangeType.Created}]
-    assert watched_files.detect_events() == []
+    assert _get_reported(watched_files) == _changed(path)
 
 
-def test_a_replacement_that_keeps_time_and_size_is_reported(tmp_path: Path) -> None:
-    path, other = tmp_path / "p.cabal", tmp_path / "other"
-    path.write_text("a")
-    other.write_text("b")
-    os.utime(path, (1, 1))
-    os.utime(other, (1, 1))
+def test_contents_with_the_same_time_and_size_are_reported(watched_files: WatchedFiles, path: Path) -> None:
+    status = path.stat()
+    path.write_text("b")
+    os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+    assert _get_reported(watched_files) == _changed(path)
+
+
+def test_a_change_between_the_servers_reading_and_its_request_is_reported(path: Path) -> None:
     watched_files = WatchedFiles()
     _register(watched_files, str(path))
-    watched_files.detect_events()
-
-    other.replace(path)
-    assert len(watched_files.detect_events()) == 1
+    assert _get_reported(watched_files) == _changed(path)
 
 
-def test_a_change_between_the_servers_reading_and_its_request_is_reported(tmp_path: Path) -> None:
-    path = tmp_path / "p.cabal"
-    path.write_text("changed after the server read it")
-    watched_files = WatchedFiles()
-    _register(watched_files, str(path))
-    assert watched_files.detect_events() == [{"uri": path.as_uri(), "type": FileChangeType.Changed}]
-
-
-def test_a_change_is_not_lost_if_the_server_asks_again(tmp_path: Path) -> None:
-    path = tmp_path / "p.cabal"
-    path.write_text("a")
-    watched_files = WatchedFiles()
-    _register(watched_files, str(path))
-    watched_files.detect_events()
-
+def test_a_change_is_not_lost_if_the_server_asks_again(watched_files: WatchedFiles, path: Path) -> None:
     path.write_text("ab")
     _register(watched_files, str(path))
-    assert len(watched_files.detect_events()) == 1
+    assert _get_reported(watched_files) == _changed(path)
+
+
+def test_a_change_that_could_not_be_sent_is_reported_again(watched_files: WatchedFiles, path: Path) -> None:
+    def fail(events: list[FileEvent]) -> None:
+        raise OSError("not sent")
+
+    path.write_text("ab")
+    with pytest.raises(OSError):
+        watched_files.report_changes(fail)
+    assert _get_reported(watched_files) == _changed(path)
+
+
+def test_a_concurrent_call_returns_after_the_report_was_sent(watched_files: WatchedFiles, path: Path) -> None:
+    path.write_text("ab")
+    is_sending, may_finish = threading.Event(), threading.Event()
+    order = []
+
+    def send(events: list[FileEvent]) -> None:
+        is_sending.set()
+        may_finish.wait(10)
+        order.append("sent")
+
+    def call_concurrently() -> None:
+        watched_files.report_changes(lambda events: order.append("sent twice"))
+        order.append("returned")
+
+    first = threading.Thread(target=watched_files.report_changes, args=(send,))
+    first.start()
+    assert is_sending.wait(10)
+    second = threading.Thread(target=call_concurrently)
+    second.start()
+    second.join(0.2)
+
+    # the server can ask to watch further files meanwhile
+    _register(watched_files, str(path.parent / "q.cabal"))
+
+    may_finish.set()
+    first.join(10)
+    second.join(10)
+    assert order == ["sent", "returned"]
 
 
 @pytest.mark.parametrize("pattern", ["**/*.cabal", "p.cabal", {"baseUri": "file:///x", "pattern": "p.cabal"}, None])
-def test_other_patterns_are_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pattern: object) -> None:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "p.cabal").write_text("a")
+def test_other_patterns_are_ignored(path: Path, monkeypatch: pytest.MonkeyPatch, pattern: object) -> None:
+    monkeypatch.chdir(path.parent)
+    (path.parent / "A.hs").write_text("a")
     watched_files = WatchedFiles()
-    _register(watched_files, pattern, str(tmp_path / "*.cabal"), str(tmp_path / "A.hs"))
-    _register(watched_files, str(tmp_path / "p.cabal"), method="workspace/didChangeConfiguration")
+    _register(watched_files, pattern, str(path.parent / "*.cabal"), str(path.parent / "A.hs"))
+    _register(watched_files, str(path), method="workspace/didChangeConfiguration")
     watched_files.register({"registrations": [{"id": "1", "method": "workspace/didChangeWatchedFiles"}]}, is_relevant=lambda _: True)
-    assert watched_files.detect_events() == []
+    assert _get_reported(watched_files) == []

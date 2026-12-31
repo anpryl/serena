@@ -47,6 +47,7 @@ from solidlsp.lsp_protocol_handler.lsp_types import (
     DefinitionParams,
     DocumentSymbol,
     ErrorCodes,
+    FileEvent,
     ImplementationParams,
     InitializeParams,
     LocationLink,
@@ -1195,18 +1196,20 @@ class SolidLanguageServer(ABC):
         fn_matcher = self.get_source_fn_matcher()
         self._watched_files.register(registration_params, is_relevant=lambda path: not fn_matcher.is_relevant_file(path))
 
-    def notify_watched_file_changes(self) -> int:
+    def notify_watched_file_changes(self) -> None:
         """
         Notifies the server of the changes to files other than source files that it asked to watch, e.g. the build configuration
         from which it loaded the project. They are reported even if the project ignores them.
-
-        :return: the number of reported changes
         """
-        events = self._watched_files.detect_events()
-        if events:
+
+        def send(events: list[FileEvent]) -> None:
             log.info("Notifying the language server of changes to %s", [event["uri"] for event in events])
             self.server.notify.did_change_watched_files({"changes": events})
-        return len(events)
+
+        try:
+            self._watched_files.report_changes(send)
+        except Exception as e:
+            log.error("Failed to notify the language server of changes to the files it watches", exc_info=e)
 
     def notify_files_created(self, relative_file_paths: Sequence[str]) -> None:
         """
