@@ -129,6 +129,9 @@ class _FakeLanguageServer:
     def save_cache(self) -> None:
         self.cache_saves += 1
 
+    def notify_watched_file_changes(self) -> None:
+        pass
+
     def simulate_exit_leaving_processes(self) -> None:
         """Reports the server as no longer running while its process stays alive, like the children of an exited launcher."""
         self._running = False
