@@ -348,11 +348,8 @@ ls_specific_settings:
     shared_symbol_store: true
 ```
 
-The setting is supported for `go` and `haskell`, and it is off by default. An answer is only shared if it is certain to be right in the
-other checkout, which requires:
-* a language server whose path identifies its contents, i.e. one in the Nix store,
-* for Haskell: a `hie.yaml` that uses cabal only, no preprocessor or compiler plugin, and no change to the file or the cabal files since
-  the language server was started.
+The setting is supported for `go`, and it is off by default. It has no effect unless gopls is run from the Nix store, where its path
+identifies its version. The symbols of a file are only added if the file did not change since gopls was started.
 
 Entries that were not used for 60 days are removed. To start afresh, delete the folder `shared_symbols` while Serena is not running.
 

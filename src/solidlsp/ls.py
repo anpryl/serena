@@ -3454,6 +3454,12 @@ class SolidLanguageServer(ABC):
                 self.delete_text_between_positions(relative_path, start_pos, end_pos)
                 self.insert_text_at_position(relative_path, start_pos["line"], start_pos["character"], edit["newText"])
 
+    def _create_shared_symbols(self) -> SharedSymbols | None:
+        """
+        :return: the store of answers that this server shares with those of other checkouts of the repository, if it supports this
+        """
+        return None
+
     def start(self) -> "SolidLanguageServer":
         """
         Starts the language server process and connects to it. Call shutdown when ready.
@@ -3474,15 +3480,7 @@ class SolidLanguageServer(ABC):
             else:
                 self.server_started = False
             raise
-        if self._custom_settings.get("shared_symbol_store", False) and SharedSymbols.supports(self.ls_id):
-            self._shared_symbols = SharedSymbols(
-                self.ls_id,
-                Path(self.repository_root_path),
-                Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols-1.sqlite3",
-                self._raw_document_symbols_cache_version(),
-                self.server.get_executable,
-                self._start_time_ns,
-            )
+        self._shared_symbols = self._create_shared_symbols()
         return self
 
     def stop(self, shutdown_timeout: float = 2.0) -> None:

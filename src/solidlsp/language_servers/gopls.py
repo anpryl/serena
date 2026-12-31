@@ -6,6 +6,7 @@ import logging
 import os
 import re
 from collections.abc import Hashable
+from pathlib import Path
 from typing import Any
 
 from overrides import override
@@ -16,6 +17,7 @@ from solidlsp.ls_config import LanguageServerConfig
 from solidlsp.lsp_protocol_handler.lsp_types import DocumentSymbol, FileChangeType, SymbolInformation
 from solidlsp.lsp_protocol_handler.server import ProcessLaunchInfo
 from solidlsp.settings import SolidLSPSettings
+from solidlsp.shared_symbols import SharedSymbols
 from solidlsp.util.subprocess_util import subprocess_run
 
 log = logging.getLogger(__name__)
@@ -229,6 +231,18 @@ class Gopls(SolidLanguageServer):
                         return response
 
             return super()._request_raw_document_symbols(relative_file_path, file_data=fd)
+
+    @override
+    def _create_shared_symbols(self) -> SharedSymbols | None:
+        if not self._custom_settings.get("shared_symbol_store", False):
+            return None
+        return SharedSymbols(
+            Path(self.repository_root_path),
+            Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols-1.sqlite3",
+            self._raw_document_symbols_cache_version(),
+            self.server.get_executable,
+            self._start_time_ns,
+        )
 
     def _can_have_kept_earlier_contents(self, file_buffer: LSPFileBuffer) -> bool:
         """
