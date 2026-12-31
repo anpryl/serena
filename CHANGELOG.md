@@ -3,6 +3,8 @@
 Status of the `main` branch. Changes prior to the next official version change will appear here.
 
 * General:
+  - Language servers' symbols can be shared between the checkouts of a repository, so that a new worktree or clone needs no new
+    analysis (setting `shared_symbol_store`, for Go and Haskell, off by default)
   - Add an `opencode` context that relies on OpenCode's native filesystem, text-search, editing, and shell tools
     while retaining Serena's semantic code-navigation tools (#1867)
   - Fix: project activation commands could hang on Windows when Serena uses the stdio transport (#2270)

@@ -174,6 +174,13 @@ class ManagedSubprocess(Generic[TStream], ToStringMixin):
         """
         return self._popen.returncode
 
+    def get_executable(self) -> str:
+        """
+        :return: the path of the executable that the process runs at present
+        :raises psutil.Error: if it cannot be determined, e.g. because the process has terminated
+        """
+        return psutil.Process(self._popen.pid).exe()
+
     def poll(self) -> int | None:
         """
         Checks whether the process has terminated, updating :attr:`returncode` accordingly.

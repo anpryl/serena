@@ -335,6 +335,27 @@ ls_specific_settings:
     # language-server-specific keys
 ```
 
+(shared-symbol-store)=
+#### Sharing Symbols Between Checkouts of a Repository
+
+Serena caches the symbols of a project's files in the project folder, so a new worktree or clone starts without them.
+With the setting `shared_symbol_store: true`, the language server's answers are also kept in a database in Serena's home folder
+(`shared_symbols/symbols.sqlite3`), and a file is not analysed again if its contents were analysed in another checkout before.
+
+```yaml
+ls_specific_settings:
+  go:
+    shared_symbol_store: true
+```
+
+The setting is supported for `go` and `haskell`, and it is off by default. An answer is only shared if it is certain to be right in the
+other checkout, which requires:
+* a language server whose path identifies its contents, i.e. one in the Nix store,
+* for Haskell: a `hie.yaml` that uses cabal only, no preprocessor or compiler plugin, and no change to the file or the cabal files since
+  the language server was started.
+
+Entries that were not used for 60 days are removed. To start afresh, delete the folder `shared_symbols` while Serena is not running.
+
 (override-ls-path)=
 #### Customizing the Language Server Launch Command
 

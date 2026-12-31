@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from queue import Empty, Queue
 from typing import IO, Any, AnyStr
 
+import psutil
+from overrides import override
 from sensai.util.string import ToStringMixin
 
 from solidlsp.ls_config import LanguageServerIdLike
@@ -213,6 +215,12 @@ class LanguageServerInterface(ABC):
         """
         Checks whether the language server interface is running
         """
+
+    def get_executable(self) -> str | None:
+        """
+        :return: the path of the executable that the language server's process runs; None if it cannot be determined
+        """
+        return None
 
     def start(self) -> None:
         """
@@ -520,6 +528,16 @@ class StdioLanguageServer(LanguageServerInterface):
 
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
+
+    @override
+    def get_executable(self) -> str | None:
+        if self._process is None:
+            return None
+        try:
+            return self._process.get_executable()
+        except psutil.Error as e:
+            log.warning("Could not determine the executable of the language server", exc_info=e)
+            return None
 
     def _start(self) -> None:
         log.info("Starting language server process via command: %s", self._process_launch_info.cmd)

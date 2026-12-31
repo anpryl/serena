@@ -8,6 +8,7 @@ import os
 import pathlib
 import shutil
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterator, Sequence
@@ -60,6 +61,7 @@ from solidlsp.lsp_protocol_handler.server import (
     StringDict,
 )
 from solidlsp.settings import SolidLSPSettings
+from solidlsp.shared_symbols import SharedSymbols
 from solidlsp.util.cache import RelativePathCache
 from solidlsp.util.pickle_util import SafePickleLoader
 
@@ -677,6 +679,11 @@ class SolidLanguageServer(ABC):
             loader=self._cache_loader,
             root_path=self.repository_root_path,
         )
+
+        self._shared_symbols: SharedSymbols | None = None
+        """
+        the answers shared with other checkouts of the repository, if this is enabled and the language server is running
+        """
 
         self.server_started = False
         if config.trace_lsp_communication:
@@ -2100,14 +2107,21 @@ class SolidLanguageServer(ABC):
             if response is not None:
                 return response
 
+            # check for an answer from another checkout
+            contents = fd.contents
+            shared_symbols = self._shared_symbols
+            shared_response = shared_symbols.get(relative_file_path, contents) if shared_symbols is not None else None
+
             # no cached result, query language server
-            response = self._request_raw_document_symbols(relative_file_path, file_data=fd)
+            response = shared_response or self._request_raw_document_symbols(relative_file_path, file_data=fd)
 
             # Only cache non-empty results. An empty or None response can occur when the language server
             # has not yet finished indexing or building the project (e.g. Lean 4 before `lake build`),
             # and caching it would permanently serve stale data even after the project is ready.
             # If the file was written to during the request, it is unknown which contents the response describes.
             if response and fd.revision() == revision:
+                if shared_symbols is not None and shared_response is None:
+                    shared_symbols.put(relative_file_path, contents, response)
                 self._raw_document_symbols_cache.put(relative_file_path, content_hash, response)
 
             return response
@@ -3253,6 +3267,8 @@ class SolidLanguageServer(ABC):
     def save_cache(self) -> None:
         self._raw_document_symbols_cache.save()
         self._document_symbols_cache.save()
+        if self._shared_symbols is not None:
+            self._shared_symbols.flush()
 
     def request_workspace_symbol(self, query: str) -> list[ls_types.UnifiedSymbolInformation] | None:
         """
@@ -3442,6 +3458,7 @@ class SolidLanguageServer(ABC):
         """
         log.info(f"Starting language server {self.language_server.ls_id} for {self.language_server.repository_root_path}")
         self.server_started = True
+        start_time_ns = time.time_ns()
         try:
             self._start_server()
         except Exception:
@@ -3453,6 +3470,15 @@ class SolidLanguageServer(ABC):
             else:
                 self.server_started = False
             raise
+        if self._custom_settings.get("shared_symbol_store", False) and SharedSymbols.supports(self.ls_id):
+            self._shared_symbols = SharedSymbols(
+                self.ls_id,
+                Path(self.repository_root_path),
+                Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols.sqlite3",
+                self._raw_document_symbols_cache_version(),
+                self.server.get_executable,
+                start_time_ns,
+            )
         return self
 
     def stop(self, shutdown_timeout: float = 2.0) -> None:
@@ -3462,6 +3488,9 @@ class SolidLanguageServer(ABC):
 
         :param shutdown_timeout: time, in seconds, to wait for the server to shutdown gracefully before killing it
         """
+        if self._shared_symbols is not None:
+            self._shared_symbols.close()
+            self._shared_symbols = None
         try:
             self.server.stop(timeout=shutdown_timeout)
         except Exception as e:
