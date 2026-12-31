@@ -15,6 +15,7 @@ from solidlsp.ls import SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig
 from solidlsp.lsp_protocol_handler.server import ProcessLaunchInfo
 from solidlsp.settings import SolidLSPSettings
+from solidlsp.shared_symbols import HaskellSharedSymbols
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +25,8 @@ class HaskellLanguageServer(SolidLanguageServer):
     Provides Haskell specific instantiation of the LanguageServer class. Contains various configurations and settings specific to Haskell.
     Uses Haskell Language Server (HLS) for LSP functionality.
     """
+
+    _SHARED_SYMBOLS_CLASS = HaskellSharedSymbols
 
     @staticmethod
     def _ensure_hls_installed() -> str:

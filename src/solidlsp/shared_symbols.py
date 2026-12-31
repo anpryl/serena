@@ -8,14 +8,21 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
 import zlib
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from overrides import override
+
+from solidlsp.haskell_configuration import HaskellConfiguration, UnsupportedConfigurationError, has_only_harmless_pragmas
 
 log = logging.getLogger(__name__)
 
@@ -139,19 +146,29 @@ class SharedSymbolStore:
                 self._connection = None
 
 
-class SharedSymbols:
+@dataclass(frozen=True)
+class AnswerDependencies:
     """
-    The shared answers of one running gopls. They only save time, so an error switches them off instead of failing a call.
+    On what a server's answer for a file depends besides the file's path and contents and the server
+    """
 
-    An answer is right in every checkout, as gopls' symbols of a Go file depend on the file's contents only: not on the module, build
-    flags or the platform. Broken code gives the same symbols with and without an earlier version.
+    options: tuple[str, ...] = ()
+    configuration_paths: tuple[Path, ...] = ()
+    """
+    the files from which the options were read, and the folders in which an added or removed file could change them
+    """
+
+
+class SharedSymbols(ABC):
+    """
+    The shared answers of one running language server. They only save time, so an error switches them off instead of failing a call.
     """
 
     _FORMAT_VERSION = 1
     _CLOCK_TOLERANCE_NS = 10**9
     _IMMUTABLE_FOLDER = "/nix/store/"
     """
-    the folder in which a path stands for fixed contents, so that an executable's path identifies the server; gopls does not
+    the folder in which a path stands for fixed contents, so that an executable's path identifies the server; servers do not
     report a usable version
     """
 
@@ -187,13 +204,33 @@ class SharedSymbols:
             log.warning("Symbols are not shared any more for %s", self._project_root, exc_info=e)
             self._is_usable = False
 
-    def _get_context_and_key(self, relative_path: str, contents: str) -> tuple[str, tuple[str, bytes]] | None:
+    @property
+    @abstractmethod
+    def _file_suffix(self) -> str:
+        """
+        The suffix of the files whose symbols are shared
+        """
+
+    @property
+    @abstractmethod
+    def _executable_name_pattern(self) -> re.Pattern[str]:
+        """
+        Matches the names of the server's own executable, as opposed to that of a program that launches it
+        """
+
+    @abstractmethod
+    def _get_dependencies(self, relative_path: str, contents: str) -> AnswerDependencies | None:
+        """
+        :return: on what an answer for the file depends besides its path, its contents and the server; None if this cannot be told
+        """
+
+    def _get_context_and_key(self, relative_path: str, contents: str) -> tuple[str, tuple[str, bytes], tuple[Path, ...]] | None:
         """
         :return: everything on which an answer for the file depends: the context, which is common to many files, and the file's key;
-            None if its symbols are not shared
+            then the paths from which the context was read. None if the file's symbols are not shared
         """
         path = os.path.normpath(relative_path).replace(os.sep, "/")
-        if not path.endswith(".go") or path.startswith(("../", "/")) or not path.isprintable():
+        if not path.endswith(self._file_suffix) or path.startswith(("../", "/")) or not path.isprintable():
             return None
         if os.path.realpath(self._project_root / path) != os.path.join(self._real_project_root, *path.split("/")):
             return None  # behind a link, which can lead to another file later
@@ -204,11 +241,14 @@ class SharedSymbols:
             self._is_executable_known = True
         if self._executable is None or not self._executable.startswith(self._IMMUTABLE_FOLDER):
             return None
-        if os.path.basename(self._executable) != "gopls":  # e.g. a script that launches it
+        if not self._executable_name_pattern.fullmatch(os.path.basename(self._executable)):  # e.g. a script that launches it
             return None
 
-        context = [self._FORMAT_VERSION, "go", repr(self._answer_version), self._executable]
-        return json.dumps(context), (path, self._digest(contents))
+        dependencies = self._get_dependencies(path, contents)
+        if dependencies is None:
+            return None
+        context = [self._FORMAT_VERSION, self._file_suffix, repr(self._answer_version), self._executable, dependencies.options]
+        return json.dumps(context), (path, self._digest(contents)), dependencies.configuration_paths
 
     def _get_identity(self, context: str, key: tuple[str, bytes]) -> list[str]:
         """
@@ -234,7 +274,7 @@ class SharedSymbols:
         context_and_key = self._get_context_and_key(relative_path, contents)
         if context_and_key is None:
             return None
-        context, key = context_and_key
+        context, key, _ = context_and_key
         found = self._store.get(self._digest(context), *key)
         if found is None:
             return None
@@ -271,23 +311,24 @@ class SharedSymbols:
         if any(checkout_specific in serialised for checkout_specific in self._iter_checkout_specific_texts()):
             log.debug("Not sharing the symbols of %s, as they name a path", relative_path)
             return
-        context, key = context_and_key
-        if not self._is_unchanged_since_server_start(key[0]):
+        context, key, configuration_paths = context_and_key
+        if not self._is_unchanged_since_server_start(key[0], configuration_paths):
             return
         entry = f"[{json.dumps(self._get_identity(context, key))}, {serialised}]"
         with self._pending_lock:
             self._pending.setdefault(context, ({}, set()))[0][key] = zlib.compress(entry.encode("utf-8", errors="surrogatepass"))
 
-    def _is_unchanged_since_server_start(self, relative_path: str) -> bool:
+    def _is_unchanged_since_server_start(self, relative_path: str, configuration_paths: tuple[Path, ...]) -> bool:
         """
-        :return: whether the file is certain to be the same as when the server was started, so that the server has seen no other
-            version of it, and cannot answer from one
+        :return: whether the file and its configuration are certain to be the same as when the server was started, so that the server
+            has seen no other version of them, and cannot answer from one
         """
         # a folder that is moved in place of another one keeps the times of its files, but not its own
-        path_and_folders = [relative_path, *(folder.as_posix() for folder in Path(relative_path).parents if folder.name)]
+        folders = (self._project_root / folder for folder in Path(relative_path).parents if folder.name)
+        paths = [self._project_root / relative_path, *folders, *configuration_paths]
         latest_time_ns = self._server_start_time_ns - self._CLOCK_TOLERANCE_NS
         try:
-            return all((self._project_root / path).stat().st_ctime_ns < latest_time_ns for path in path_and_folders)
+            return all(path.stat().st_ctime_ns < latest_time_ns for path in paths)
         except OSError:  # e.g. deleted in the meantime
             return False
 
@@ -315,3 +356,38 @@ class SharedSymbols:
         self.flush()
         with self._switching_off_on_error():
             self._store.close()
+
+
+class GoSharedSymbols(SharedSymbols):
+    """
+    The shared answers of gopls. An answer is right in every checkout, as gopls' symbols of a Go file depend on the file's contents
+    only: not on the module, build flags or the platform. Broken code gives the same symbols with and without an earlier version.
+    """
+
+    _file_suffix = ".go"
+    _executable_name_pattern = re.compile("gopls")
+
+    @override
+    def _get_dependencies(self, relative_path: str, contents: str) -> AnswerDependencies | None:
+        return AnswerDependencies()
+
+
+class HaskellSharedSymbols(SharedSymbols):
+    """
+    The shared answers of the Haskell Language Server (HLS), which parses a file with the language and extensions that cabal gives
+    for it. They are shared for projects with a simple configuration only, see :class:`HaskellConfiguration`.
+    """
+
+    _file_suffix = ".hs"
+    _executable_name_pattern = re.compile(r"\.?haskell-language-server-[\d.]+(?:-unwrapped)?")
+
+    @override
+    def _get_dependencies(self, relative_path: str, contents: str) -> AnswerDependencies | None:
+        if not has_only_harmless_pragmas(contents):
+            return None
+        try:
+            file_options = HaskellConfiguration(self._project_root).get_parse_options(relative_path)
+        except (UnsupportedConfigurationError, OSError, UnicodeError) as e:
+            log.debug("Not sharing the symbols of %s: %s", relative_path, e)
+            return None
+        return AnswerDependencies(file_options.parse_options, file_options.configuration_paths)

@@ -13,7 +13,7 @@ import pytest
 from solidlsp.ls import SolidLanguageServer
 from solidlsp.ls_config import LanguageServerConfig, LanguageServerId
 from solidlsp.settings import SolidLSPSettings
-from solidlsp.shared_symbols import SharedSymbols, SharedSymbolStore
+from solidlsp.shared_symbols import GoSharedSymbols, HaskellSharedSymbols, SharedSymbols, SharedSymbolStore
 
 GOPLS = "/nix/store/abc-gopls/bin/gopls"
 
@@ -29,11 +29,11 @@ def share(tmp_path: Path, database: Path) -> Callable[..., SharedSymbols]:
     Creates the shared symbols of a server on a checkout, which is created if it does not exist.
     """
 
-    def create(checkout: str, executable: str | None = GOPLS, version: object = 1) -> SharedSymbols:
+    def create(checkout: str, executable: str | None = GOPLS, version: object = 1, symbols_class: type = GoSharedSymbols) -> SharedSymbols:
         root = tmp_path / checkout
         root.mkdir(exist_ok=True)
         started_in_ns = 60 * 10**9  # such that the checkout's files count as older than the server
-        symbols = SharedSymbols(root, database, version, lambda: executable, time.time_ns() + started_in_ns)
+        symbols = symbols_class(root, database, version, lambda: executable, time.time_ns() + started_in_ns)
         put = symbols.put
 
         def put_for_existing_file(path: str, contents: str, answer: list) -> None:
@@ -251,7 +251,7 @@ def test_only_go_files_of_the_project_are_shared(share, database: Path, path: st
 
 def test_a_go_file_that_changed_since_the_server_started_is_not_shared(tmp_path: Path, database: Path) -> None:
     (tmp_path / "a.go").write_text("package a")
-    symbols = SharedSymbols(tmp_path, database, 1, lambda: GOPLS, (tmp_path / "a.go").stat().st_ctime_ns - 1)
+    symbols = GoSharedSymbols(tmp_path, database, 1, lambda: GOPLS, (tmp_path / "a.go").stat().st_ctime_ns - 1)
     symbols.put("a.go", "package a", _answer())
     symbols.close()
 
@@ -289,10 +289,128 @@ def test_a_folder_moved_in_place_of_another_one_counts_as_changed(tmp_path: Path
         (root / folder).mkdir(parents=True)
         (root / folder / "a.go").write_text("package a")
     time.sleep(1.2)  # beyond the tolerance for the clocks of the file system
-    symbols = SharedSymbols(root, database, 1, lambda: GOPLS, time.time_ns())
+    symbols = GoSharedSymbols(root, database, 1, lambda: GOPLS, time.time_ns())
     (root / "src").rename(root / "old")
     (root / "other").rename(root / "src")
     symbols.put("src/a.go", "package a", _answer())
     symbols.close()
 
     assert not database.exists()
+
+
+HLS = "/nix/store/abc-hls/bin/.haskell-language-server-9.12.4-unwrapped"
+CABAL_FILE = """\
+cabal-version: 2.4
+name: p
+version: 0.1
+build-type: Simple
+library
+  exposed-modules:
+      A
+  hs-source-dirs: src
+  build-depends: base
+  default-extensions: LambdaCase
+  default-language: GHC2021
+"""
+
+
+@pytest.fixture
+def share_haskell(share, tmp_path: Path) -> Callable[..., SharedSymbols]:
+    """
+    Creates the shared symbols of HLS on a checkout of a cabal project with the given cabal file.
+    """
+
+    def create(checkout: str, cabal_file: str = CABAL_FILE) -> SharedSymbols:
+        root = tmp_path / checkout
+        (root / "src").mkdir(parents=True, exist_ok=True)
+        (root / "hie.yaml").write_text("cradle:\n  cabal:\n")
+        (root / "cabal.project").write_text("packages: .\n")
+        (root / "p.cabal").write_text(cabal_file)
+        return share(checkout, executable=HLS, symbols_class=HaskellSharedSymbols)
+
+    return create
+
+
+def test_haskell_answers_are_shared_between_checkouts_with_the_same_parse_options(share_haskell) -> None:
+    first = share_haskell("first")
+    first.put("src/A.hs", "module A where", _answer())
+    first.close()
+
+    other_modules = CABAL_FILE.replace("      A\n", "      A\n      B\n").replace("base", "base, text").replace("0.1", "0.2")
+    assert share_haskell("second", other_modules).get("src/A.hs", "module A where") == _answer()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [("LambdaCase", "MagicHash"), ("GHC2021", "Haskell2010"), ("cabal-version: 2.4", "cabal-version: 1.8")],
+    ids=["extension", "language", "cabal version"],
+)
+def test_haskell_answers_are_not_found_under_other_parse_options(share_haskell, change: tuple[str, str]) -> None:
+    first = share_haskell("first")
+    first.put("src/A.hs", "module A where", _answer())
+    first.close()
+
+    assert share_haskell("second", CABAL_FILE.replace(*change)).get("src/A.hs", "module A where") is None
+
+
+@pytest.mark.parametrize(
+    ("path", "contents", "cabal_file"),
+    [
+        ("src/A.hs", "{-# LANGUAGE CPP #-}\nmodule A where", CABAL_FILE),
+        ("src/A.hs", "module A where", CABAL_FILE.replace("LambdaCase", "CPP")),
+        ("Setup.hs", "module Main where", CABAL_FILE),
+    ],
+    ids=["file", "package", "outside the package"],
+)
+def test_haskell_answers_that_may_depend_on_something_else_are_not_shared(
+    share_haskell, database: Path, path: str, contents: str, cabal_file: str
+) -> None:
+    symbols = share_haskell("first", cabal_file)
+    symbols.put(path, contents, _answer())
+    symbols.close()
+
+    assert not database.exists()
+
+
+def _touch(path: Path) -> None:
+    path.write_text(path.read_text())
+
+
+@pytest.mark.parametrize(
+    ("extra_file", "change"),
+    [
+        (None, lambda root: _touch(root / "hie.yaml")),
+        (None, lambda root: _touch(root / "cabal.project")),
+        (None, lambda root: _touch(root / "p.cabal")),
+        (None, lambda root: _touch(root / "src" / "A.hs")),
+        ("cabal.project.local", lambda root: (root / "cabal.project.local").unlink()),
+        ("src/hie.yaml", lambda root: (root / "src" / "hie.yaml").unlink()),
+    ],
+    ids=["hie.yaml", "cabal project", "cabal file", "source file", "removed beside the project file", "removed beside the source file"],
+)
+def test_haskell_answers_are_not_shared_after_a_change_since_the_server_started(
+    share_haskell, tmp_path: Path, database: Path, extra_file: str | None, change: Callable[[Path], object]
+) -> None:
+    share_haskell("first").close()
+    root = tmp_path / "first"
+    for name in ("src/A.hs", extra_file):
+        if name is not None:
+            (root / name).write_text("module A where")
+    time.sleep(1.2)  # beyond the tolerance for the clocks of the file system
+
+    def put_answer() -> None:
+        symbols = HaskellSharedSymbols(root, database, 1, lambda: HLS, time.time_ns())
+        if not is_changed:
+            change(root)
+        symbols.put("src/A.hs", "module A where", _answer())
+        symbols.close()
+
+    is_changed = False
+    put_answer()
+    assert not database.exists()
+
+    # a server that is started after the change
+    time.sleep(1.2)
+    is_changed = True
+    put_answer()
+    assert database.exists()

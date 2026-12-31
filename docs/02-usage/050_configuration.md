@@ -348,8 +348,19 @@ ls_specific_settings:
     shared_symbol_store: true
 ```
 
-The setting is supported for `go`, and it is off by default. It has no effect unless gopls is run from the Nix store, where its path
-identifies its version. The symbols of a file are only added if the file did not change since gopls was started.
+The setting is supported for `go` and `haskell`, and it is off by default. It has no effect unless the language server is run from the
+Nix store, where its path identifies its version. The symbols of a file are only added if the file did not change since the language
+server was started.
+
+A Haskell file's symbols depend on the language and extensions that cabal gives for it, too. They are shared only where Serena can tell
+these with certainty, and a project with anything else is analysed as without the setting:
+
+  * `hie.yaml`, in the project's root folder, selects a cabal project beside it (`cradle: cabal:`, optionally with `cabalProject`) and
+    nothing else. The cabal project lists its packages by their folders, has no imports, and no `.local` or `.freeze` file.
+  * All components of a package have the same `default-language` and `default-extensions`, with nothing but dependencies inside `if`.
+  * The file belongs to exactly one package, by `hs-source-dirs`.
+  * There is no `CPP`, no preprocessor and no compiler plugin, and `ghc-options` holds only options for warnings, optimization and
+    linking.
 
 Entries that were not used for 60 days are removed. To start afresh, delete the folder `shared_symbols` while Serena is not running.
 

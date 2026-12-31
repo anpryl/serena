@@ -453,6 +453,10 @@ class SolidLanguageServer(ABC):
     """
     the version with which a document is opened for the first time; some servers' start-up code opens documents with 0 or 1
     """
+    _SHARED_SYMBOLS_CLASS: type[SharedSymbols] | None = None
+    """
+    decides which answers can be shared with other checkouts of the repository; None if this is not supported for the server
+    """
     _shared_symbols: SharedSymbols | None = None
     """
     the answers shared with other checkouts of the repository, if this is enabled and the language server is running
@@ -3456,9 +3460,18 @@ class SolidLanguageServer(ABC):
 
     def _create_shared_symbols(self) -> SharedSymbols | None:
         """
-        :return: the store of answers that this server shares with those of other checkouts of the repository, if it supports this
+        :return: the store of answers that this server shares with those of other checkouts of the repository, if this is supported
+            and enabled
         """
-        return None
+        if self._SHARED_SYMBOLS_CLASS is None or not self._custom_settings.get("shared_symbol_store", False):
+            return None
+        return self._SHARED_SYMBOLS_CLASS(
+            Path(self.repository_root_path),
+            Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols-1.sqlite3",
+            self._raw_document_symbols_cache_version(),
+            self.server.get_executable,
+            self._start_time_ns,
+        )
 
     def start(self) -> "SolidLanguageServer":
         """
