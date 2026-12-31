@@ -2711,6 +2711,11 @@ class SolidLanguageServer(ABC):
             ref_col = ref["range"]["start"]["character"]
 
             with self.open_file(ref_path) as file_data:
+                # a server can keep the references of a file's earlier contents, e.g. while the file does not compile
+                if ref_line > file_data.contents.count("\n"):
+                    log.warning(f"Ignoring an outdated reference behind the end of {ref_path}: line {ref_line + 1}")
+                    continue
+
                 body_factory = SymbolBodyFactory(file_data)
 
                 # Get the containing symbol for this reference

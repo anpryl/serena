@@ -733,7 +733,7 @@ class LanguageServerFileChangeEventDetectorFullTraversal(LanguageServerFileChang
                 prev_mtime = previous.get(rel_path)
                 if prev_mtime is None:
                     events.append(LanguageServerFileChangeEvent(rel_path, FileChangeType.Created))
-                elif mtime > prev_mtime:
+                elif mtime != prev_mtime:  # an earlier time is that of an older version put back
                     events.append(LanguageServerFileChangeEvent(rel_path, FileChangeType.Changed))
             events.extend(
                 LanguageServerFileChangeEvent(rel_path, FileChangeType.Deleted) for rel_path in previous if rel_path not in current
