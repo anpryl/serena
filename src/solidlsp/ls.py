@@ -449,6 +449,14 @@ class SolidLanguageServer(ABC):
     High-level abstraction for language server interaction, which wraps the underlying low-level LSP interface
     """
 
+    _FIRST_DOCUMENT_VERSION = 2
+    """
+    the version with which a document is opened for the first time; some servers' start-up code opens documents with 0 or 1
+    """
+    _shared_symbols: SharedSymbols | None = None
+    """
+    the answers shared with other checkouts of the repository, if this is enabled and the language server is running
+    """
     CACHE_FOLDER_NAME = "cache"
     RAW_DOCUMENT_SYMBOLS_CACHE_VERSION = 3
     """
@@ -680,11 +688,7 @@ class SolidLanguageServer(ABC):
             root_path=self.repository_root_path,
         )
 
-        self._shared_symbols: SharedSymbols | None = None
-        """
-        the answers shared with other checkouts of the repository, if this is enabled and the language server is running
-        """
-
+        self._start_time_ns = 0
         self.server_started = False
         if config.trace_lsp_communication:
 
@@ -1516,10 +1520,9 @@ class SolidLanguageServer(ABC):
     def _get_next_document_version(self, uri: str) -> int:
         """
         :return: the version with which the document is to be opened. A server that identifies contents by their version (HLS)
-            answers for earlier contents if a version is used twice. It starts at 2, as some servers' start-up code opens
-            documents with 0 or 1.
+            answers for earlier contents if a version is used twice.
         """
-        return self._next_document_versions.get(uri, 2)
+        return self._next_document_versions.get(uri, self._FIRST_DOCUMENT_VERSION)
 
     @contextmanager
     def open_file(self, relative_file_path: str, open_in_ls: bool = True) -> Iterator[LSPFileBuffer]:
@@ -2120,7 +2123,8 @@ class SolidLanguageServer(ABC):
             # and caching it would permanently serve stale data even after the project is ready.
             # If the file was written to during the request, it is unknown which contents the response describes.
             if response and fd.revision() == revision:
-                if shared_symbols is not None and shared_response is None:
+                is_first_text = fd.version == self._FIRST_DOCUMENT_VERSION and fd.uri not in self._next_document_versions
+                if shared_symbols is not None and shared_response is None and is_first_text:
                     shared_symbols.put(relative_file_path, contents, response)
                 self._raw_document_symbols_cache.put(relative_file_path, content_hash, response)
 
@@ -3458,7 +3462,7 @@ class SolidLanguageServer(ABC):
         """
         log.info(f"Starting language server {self.language_server.ls_id} for {self.language_server.repository_root_path}")
         self.server_started = True
-        start_time_ns = time.time_ns()
+        self._start_time_ns = time.time_ns()
         try:
             self._start_server()
         except Exception:
@@ -3477,7 +3481,7 @@ class SolidLanguageServer(ABC):
                 Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols.sqlite3",
                 self._raw_document_symbols_cache_version(),
                 self.server.get_executable,
-                start_time_ns,
+                self._start_time_ns,
             )
         return self
 

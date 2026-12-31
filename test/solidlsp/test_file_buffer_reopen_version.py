@@ -35,7 +35,11 @@ def _buffer(tmp_path, notify: MagicMock) -> LSPFileBuffer:
 
 def _language_server(repository_root: Path) -> MagicMock:
     language_server = MagicMock(
-        repository_root_path=str(repository_root), open_file_buffers={}, _next_document_versions={}, _encoding="utf-8"
+        repository_root_path=str(repository_root),
+        open_file_buffers={},
+        _next_document_versions={},
+        _encoding="utf-8",
+        _FIRST_DOCUMENT_VERSION=2,
     )
     language_server._path_contains_dots.return_value = False
     language_server._get_next_document_version = lambda uri: SolidLanguageServer._get_next_document_version(language_server, uri)

@@ -219,7 +219,7 @@ class Gopls(SolidLanguageServer):
                 uri = self._resolve_file_uri(relative_file_path)
 
                 # the contents on disk can differ, e.g. by unsaved changes, a different encoding or normalised line endings
-                if fd.abs_path.read_bytes() == contents:
+                if fd.abs_path.read_bytes() == contents and not self._can_have_kept_earlier_contents(fd):
                     # make gopls read the file again, as it otherwise answers from the version it read last
                     self.server.notify.did_change_watched_files({"changes": [{"uri": uri, "type": FileChangeType.Changed}]})
                     response = self.server.send.document_symbol({"textDocument": {"uri": uri}})
@@ -229,6 +229,15 @@ class Gopls(SolidLanguageServer):
                         return response
 
             return super()._request_raw_document_symbols(relative_file_path, file_data=fd)
+
+    def _can_have_kept_earlier_contents(self, file_buffer: LSPFileBuffer) -> bool:
+        """
+        :return: whether gopls may answer from earlier contents of the file, even though it is told of a change: it does not read a file
+            again whose inode and modification time are the same, as after `cp -p` over the file
+        """
+        tolerance_ns = 2 * 10**9
+        status = file_buffer.abs_path.stat()
+        return status.st_ctime_ns > self._start_time_ns - tolerance_ns and status.st_ctime_ns - status.st_mtime_ns > tolerance_ns
 
     @override
     def _normalize_symbol_name(self, symbol: RawDocumentSymbol, relative_file_path: str) -> str:
