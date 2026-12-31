@@ -340,7 +340,7 @@ ls_specific_settings:
 
 Serena caches the symbols of a project's files in the project folder, so a new worktree or clone starts without them.
 With the setting `shared_symbol_store: true`, the language server's answers are also kept in a database in Serena's home folder
-(`shared_symbols/symbols.sqlite3`), and a file is not analysed again if its contents were analysed in another checkout before.
+(folder `shared_symbols`), and a file is not analysed again if its contents were analysed in another checkout before.
 
 ```yaml
 ls_specific_settings:

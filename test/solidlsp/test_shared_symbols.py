@@ -236,6 +236,11 @@ def test_haskell_answers_are_not_found_under_another_configuration(share, haskel
         ("{-# OPTIONS_GHC -F -pgmF autoexporter #-}\n", {}),
         ("{-# OPTIONS_GHC -Wall -fplugin=P #-}\nmodule A where\n", {}),
         ("{-# OPTIONS -XCPP #-}\nmodule A where\n", {}),
+        ("{-# OPTIONS_GHC-cpp #-}\nmodule A where\n", {}),
+        ("{-# LANGUAGE{-x-}CPP #-}\nmodule A where\n", {}),
+        ("{-# LANGUAGE--x\nCPP #-}\nmodule A where\n", {}),
+        ("module A where\n", {"cabal_file": CABAL_FILE.replace("-threaded", '"-cpp"')}),
+        ("module A where\n", {"cabal_file": CABAL_FILE.replace("library", "build-type: Custom\nlibrary")}),
         ("module A where\n", {"cabal_file": CABAL_FILE.replace("LambdaCase", "CPP")}),
         ("module A where\n", {"cabal_file": CABAL_FILE.replace("-threaded", "-fplugin=P")}),
         ("module A where\n", {"cabal_file": CABAL_FILE.replace("-threaded", "-XCPP")}),
@@ -267,7 +272,10 @@ def test_haskell_answers_that_depend_on_something_else_are_not_shared(
 
 def test_warning_options_of_a_haskell_file_do_not_matter(share, haskell_checkouts) -> None:
     haskell_checkouts("first", "second")
-    contents = "{-# OPTIONS_GHC -Wno-orphans -fno-warn-unused-imports #-}\nmodule A where\n"
+    contents = (
+        "{-# LANGUAGE LambdaCase,\n    MagicHash #-}\n{-# OPTIONS_GHC -Wno-orphans -fno-warn-unused-imports #-}\n"
+        "{-# OPTIONS_HADDOCK hide #-}\nmodule A where\n"
+    )
     first = share("first", LanguageServerId.HASKELL)
     first.put("src/A.hs", contents, _answer())
     first.close()
@@ -395,3 +403,45 @@ def test_a_changed_haskell_configuration_applies_to_the_next_lookup(share, haske
 
     (tmp_path / "second" / "src" / "hie.yaml").write_text("cradle:\n  cabal:\n")
     assert second.get("src/A.hs", "module A where\n") is None
+
+
+def test_a_configuration_in_a_folder_with_the_name_of_a_build_folder_counts(
+    share, haskell_checkouts, tmp_path: Path, database: Path
+) -> None:
+    haskell_checkouts("first", cabal_project="packages: .\n")
+    (tmp_path / "first" / "distributed").mkdir()
+    (tmp_path / "first" / "distributed" / "hie.yaml").write_text("cradle:\n  bios:\n    program: ./flags\n")
+    symbols = share("first", LanguageServerId.HASKELL)
+    symbols.put("src/A.hs", "module A where\n", _answer())
+    symbols.close()
+
+    assert not database.exists()
+
+
+def test_files_behind_a_link_or_with_an_undecodable_name_are_not_shared(share, tmp_path: Path, database: Path) -> None:
+    (tmp_path / "first" / "real").mkdir(parents=True)
+    (tmp_path / "first" / "link").symlink_to(tmp_path / "first" / "real")
+    symbols = share("first")
+    symbols.put("link/a.go", "package a", _answer())
+    symbols.put("a\udcff.go", "package a", _answer())
+    symbols.flush()
+    assert not database.exists()
+
+    symbols.put("real/a.go", "package a", _answer())
+    symbols.close()
+    assert share("second").get("real/a.go", "package a") == _answer()
+
+
+def test_a_folder_moved_in_place_of_another_one_counts_as_changed(tmp_path: Path, database: Path) -> None:
+    root = tmp_path / "first"
+    for folder in ("src", "other"):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "a.go").write_text("package a")
+    time.sleep(1.2)  # beyond the tolerance for the clocks of the file system
+    symbols = SharedSymbols(LanguageServerId.GO, root, database, 1, lambda: SERVERS[LanguageServerId.GO], time.time_ns())
+    (root / "src").rename(root / "old")
+    (root / "other").rename(root / "src")
+    symbols.put("src/a.go", "package a", _answer())
+    symbols.close()
+
+    assert not database.exists()

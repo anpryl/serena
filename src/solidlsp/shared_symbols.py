@@ -62,13 +62,15 @@ class SharedSymbolPolicy(ABC):
         :return: whether the symbols of a file with these contents depend on nothing but the entry's key
         """
 
-    def is_unchanged_since(self, abs_path: Path, time_ns: int) -> bool:
+    def is_unchanged_since(self, project_root: Path, relative_path: str, time_ns: int) -> bool:
         """
         :return: whether the file and the configuration are certain to be those of the given time. A server that was started then
             has seen no other version of them, and can thus not answer from one.
         """
+        # a folder that is moved in place of another one keeps the times of its files, but not its own
+        path_and_folders = [relative_path, *(folder.as_posix() for folder in Path(relative_path).parents if folder.name)]
         try:
-            return abs_path.stat().st_ctime_ns < time_ns - self._CLOCK_TOLERANCE_NS
+            return all((project_root / path).stat().st_ctime_ns < time_ns - self._CLOCK_TOLERANCE_NS for path in path_and_folders)
         except OSError:
             return False
 
@@ -114,11 +116,16 @@ class CabalFile:
     def __init__(self, text: str) -> None:
         """
         :param text: the contents of the file
-        :raises ValueError: if the file uses braces instead of indentation, which is not supported
+        :raises ValueError: if the file uses braces instead of indentation, or if the package has a build script of its own
         """
         if "{" in text:
             raise ValueError("The cabal file uses braces")
         lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("--")]
+        for line in lines:
+            build_type_match = re.match(r"build-type\s*:(.*)", line, re.IGNORECASE)
+            is_custom_build = build_type_match is not None and build_type_match[1].strip().lower() != "simple"
+            if is_custom_build or re.match(r"custom-setup\b", line, re.IGNORECASE):
+                raise ValueError("The package is not built by cabal alone")
 
         # cabal can choose the value of a flag by the dependencies that it finds, so these matter if there is a flag
         ignored_fields = (
@@ -213,7 +220,13 @@ class HaskellConfiguration:
 
         found = sorted(project_root.glob("cabal.project*"))
         for folder, subfolders, files in os.walk(project_root, onerror=fail):
-            subfolders[:] = sorted(name for name in subfolders if not name.startswith((".", "dist")) and name != "node_modules")
+            subfolders[:] = sorted(
+                name
+                for name in subfolders
+                if not (
+                    name.startswith(".") or name == "node_modules" or Path(folder, name, "cache", "plan.json").exists()
+                )  # cabal's builds
+            )
             found.extend(Path(folder, name) for name in sorted(files) if name.endswith(".cabal") or name == "hie.yaml")
         return found
 
@@ -307,9 +320,17 @@ class HaskellSharedSymbolPolicy(SharedSymbolPolicy):
     file_suffix = ".hs"
     executable_name_pattern = re.compile(r"\.?haskell-language-server-[\d.]+(?:-unwrapped)?")
 
-    _OPTIONS_PRAGMA_PATTERN = re.compile(r"\{-#\s*OPTIONS(?:_\w+)?\s(.*?)#-\}", re.DOTALL | re.IGNORECASE)
-    _LANGUAGE_PRAGMA_PATTERN = re.compile(r"\{-#\s*LANGUAGE\s(.*?)#-\}", re.DOTALL | re.IGNORECASE)
-    _HARMLESS_FILE_OPTION_PATTERN = re.compile(r"-W\S*|-w|-f(?:no-)?warn-\S+")
+    _PRAGMA_START_PATTERN = re.compile(r"\{-#\s*(?:OPTIONS|LANGUAGE)", re.IGNORECASE)
+    _HARMLESS_PRAGMA_PATTERN = re.compile(
+        r"\{-#\s*(?:LANGUAGE\s+(?:(?!CPP\b)\w+\s*,\s*)*(?!CPP\b)\w+\s*,?"
+        r"|OPTIONS_GHC(?:\s+(?:-W[\w=-]*|-w|-f(?:no-)?warn-[\w-]+))+"
+        r"|OPTIONS_HADDOCK\s[^#]*?)\s*#-\}",
+        re.IGNORECASE,
+    )
+    """
+    matches the pragmas that cannot make a file's symbols depend on a program or file outside the entry's key: plain lists of
+    extensions other than CPP, and options for warnings
+    """
     _CHECK_INTERVAL = 1.0
     """
     the time, in seconds, for which the configuration is taken to be unchanged, as a check walks through the project's folders
@@ -341,14 +362,15 @@ class HaskellSharedSymbolPolicy(SharedSymbolPolicy):
         return None if configuration is None else (configuration.common_text, configuration.get_file_text(relative_path))
 
     def admits_contents(self, contents: str) -> bool:
-        if any("CPP" in pragma for pragma in self._LANGUAGE_PRAGMA_PATTERN.findall(contents)):
-            return False
-        options = " ".join(self._OPTIONS_PRAGMA_PATTERN.findall(contents)).split()
-        return all(self._HARMLESS_FILE_OPTION_PATTERN.fullmatch(option) for option in options)
+        return all(
+            self._HARMLESS_PRAGMA_PATTERN.match(contents, pragma_start.start()) is not None
+            for pragma_start in self._PRAGMA_START_PATTERN.finditer(contents)
+        )
 
-    def is_unchanged_since(self, abs_path: Path, time_ns: int) -> bool:
-        return self._is_configuration_older_than(self._get_current_configuration(), time_ns) and super().is_unchanged_since(
-            abs_path, time_ns
+    def is_unchanged_since(self, project_root: Path, relative_path: str, time_ns: int) -> bool:
+        configuration = self._get_current_configuration()
+        return self._is_configuration_older_than(configuration, time_ns) and super().is_unchanged_since(
+            project_root, relative_path, time_ns
         )
 
     def is_configuration_unchanged_since(self, time_ns: int) -> bool:
@@ -508,6 +530,7 @@ class SharedSymbols:
         """
         self._ls_id = ls_id
         self._project_root = project_root
+        self._real_project_root = os.path.realpath(project_root)
         self._policy = self._POLICIES[ls_id](project_root)
         self._store = SharedSymbolStore(database_path)
         self._answer_version = answer_version
@@ -537,8 +560,10 @@ class SharedSymbols:
             None if its symbols are not shared
         """
         path = os.path.normpath(relative_path).replace(os.sep, "/")
-        if not path.endswith(self._policy.file_suffix) or path.startswith(("../", "/")):
+        if not path.endswith(self._policy.file_suffix) or path.startswith(("../", "/")) or not path.isprintable():
             return None
+        if os.path.realpath(self._project_root / path) != os.path.join(self._real_project_root, *path.split("/")):
+            return None  # behind a link, where other files can apply
 
         # identify the server
         if not self._is_executable_known:
@@ -605,15 +630,15 @@ class SharedSymbols:
         context_and_key = self._get_context_and_key(relative_path, contents)
         if context_and_key is None:
             return
-        if not self._policy.is_unchanged_since(self._project_root / relative_path, self._server_start_time_ns):
-            return
         serialised = json.dumps(answer, ensure_ascii=False)
         if any(checkout_specific in serialised for checkout_specific in self._iter_checkout_specific_texts()):
             log.debug("Not sharing the symbols of %s, as they name a path", relative_path)
             return
         context, key = context_and_key
+        if not self._policy.is_unchanged_since(self._project_root, key[0], self._server_start_time_ns):
+            return
         with self._pending_lock:
-            self._pending.setdefault(context, ({}, set()))[0][key] = zlib.compress(serialised.encode("utf-8"))
+            self._pending.setdefault(context, ({}, set()))[0][key] = zlib.compress(serialised.encode("utf-8", errors="surrogatepass"))
 
     def _iter_checkout_specific_texts(self) -> Iterator[str]:
         yield "file://"

@@ -3478,7 +3478,7 @@ class SolidLanguageServer(ABC):
             self._shared_symbols = SharedSymbols(
                 self.ls_id,
                 Path(self.repository_root_path),
-                Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols.sqlite3",
+                Path(self._solidlsp_settings.solidlsp_dir) / "shared_symbols" / "symbols-1.sqlite3",
                 self._raw_document_symbols_cache_version(),
                 self.server.get_executable,
                 self._start_time_ns,
