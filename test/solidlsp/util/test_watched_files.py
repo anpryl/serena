@@ -4,6 +4,7 @@ A language server is told of each change to the files that it asked to watch by 
 
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,18 @@ from solidlsp.lsp_protocol_handler.lsp_types import FileChangeType, FileEvent
 from solidlsp.util.watched_files import WatchedFiles
 
 
-def _register(watched_files: WatchedFiles, *patterns: object, method: str = "workspace/didChangeWatchedFiles") -> None:
+def _register(
+    watched_files: WatchedFiles, *patterns: object, method: str = "workspace/didChangeWatchedFiles", start_offset_ns: int = 10**9
+) -> None:
+    """
+    :param start_offset_ns: when the server was started, relative to now; by default such that the files count as older
+    """
     registration = {"id": "1", "method": method, "registerOptions": {"watchers": [{"globPattern": pattern} for pattern in patterns]}}
-    watched_files.register({"registrations": [registration]}, is_relevant=lambda path: not path.endswith(".hs"))
+    watched_files.register(
+        {"registrations": [registration]},
+        is_relevant=lambda path: not path.endswith(".hs"),
+        server_start_time_ns=time.time_ns() + start_offset_ns,
+    )
 
 
 def _get_reported(watched_files: WatchedFiles) -> list[FileEvent]:
@@ -38,11 +48,10 @@ def path(tmp_path: Path) -> Path:
 @pytest.fixture
 def watched_files(path: Path) -> WatchedFiles:
     """
-    Watches the path, whose present state is reported.
+    Watches the path, whose present state the server knows.
     """
     watched_files = WatchedFiles()
     _register(watched_files, str(path))
-    _get_reported(watched_files)
     return watched_files
 
 
@@ -69,8 +78,9 @@ def test_contents_with_the_same_time_and_size_are_reported(watched_files: Watche
 
 def test_a_change_between_the_servers_reading_and_its_request_is_reported(path: Path) -> None:
     watched_files = WatchedFiles()
-    _register(watched_files, str(path))
+    _register(watched_files, str(path), start_offset_ns=-(10**9))
     assert _get_reported(watched_files) == _changed(path)
+    assert _get_reported(watched_files) == []
 
 
 def test_a_change_is_not_lost_if_the_server_asks_again(watched_files: WatchedFiles, path: Path) -> None:
@@ -124,7 +134,9 @@ def test_other_patterns_are_ignored(path: Path, monkeypatch: pytest.MonkeyPatch,
     monkeypatch.chdir(path.parent)
     (path.parent / "A.hs").write_text("a")
     watched_files = WatchedFiles()
-    _register(watched_files, pattern, str(path.parent / "*.cabal"), str(path.parent / "A.hs"))
-    _register(watched_files, str(path), method="workspace/didChangeConfiguration")
-    watched_files.register({"registrations": [{"id": "1", "method": "workspace/didChangeWatchedFiles"}]}, is_relevant=lambda _: True)
+    _register(watched_files, pattern, str(path.parent / "*.cabal"), str(path.parent / "A.hs"), start_offset_ns=-(10**9))
+    _register(watched_files, str(path), method="workspace/didChangeConfiguration", start_offset_ns=-(10**9))
+    watched_files.register(
+        {"registrations": [{"id": "1", "method": "workspace/didChangeWatchedFiles"}]}, is_relevant=lambda _: True, server_start_time_ns=0
+    )
     assert _get_reported(watched_files) == []

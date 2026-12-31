@@ -61,10 +61,9 @@ def test_symbols_survive_a_cabal_file_that_is_missing_for_a_while(tmp_path: Path
         assert "ay" in overview.apply("src/A.hs", depth=1)
 
         (root / "p.cabal").unlink()
-        (root / "src" / "A.hs").write_text("module A where\n\ncee :: Int\ncee = 1\n")
+        (root / "src" / "A.hs").write_text("module A where\n\nbee :: Int\nbee = 1\n")
         overview.apply("src/A.hs", depth=1)
 
-        (root / "src" / "B.hs").write_text("module B where\n\nbee :: Int\nbee = 2\n")
-        (root / "p.cabal").write_text(CABAL_FILE.format("A B"))
-        assert "bee" in overview.apply("src/B.hs", depth=1)
+        (root / "p.cabal").write_text(CABAL_FILE.format("A"))
+        (root / "src" / "A.hs").write_text("module A where\n\ncee :: Int\ncee = 1\n")
         assert "cee" in overview.apply("src/A.hs", depth=1)

@@ -1194,7 +1194,9 @@ class SolidLanguageServer(ABC):
         :param registration_params: the parameters of the server's `client/registerCapability` request
         """
         fn_matcher = self.get_source_fn_matcher()
-        self._watched_files.register(registration_params, is_relevant=lambda path: not fn_matcher.is_relevant_file(path))
+        self._watched_files.register(
+            registration_params, is_relevant=lambda path: not fn_matcher.is_relevant_file(path), server_start_time_ns=self._start_time_ns
+        )
 
     def notify_watched_file_changes(self) -> None:
         """
