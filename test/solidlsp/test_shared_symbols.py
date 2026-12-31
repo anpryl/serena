@@ -342,7 +342,7 @@ def test_haskell_answers_are_shared_between_checkouts_with_the_same_parse_option
 
 @pytest.mark.parametrize(
     "change",
-    [("LambdaCase", "MagicHash"), ("GHC2021", "Haskell2010"), ("cabal-version: 2.4", "cabal-version: 1.8")],
+    [("LambdaCase", "MagicHash"), ("GHC2021", "Haskell2010"), ("cabal-version: 2.4", "cabal-version: 3.0")],
     ids=["extension", "language", "cabal version"],
 )
 def test_haskell_answers_are_not_found_under_other_parse_options(share_haskell, change: tuple[str, str]) -> None:

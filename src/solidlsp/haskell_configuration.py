@@ -89,24 +89,23 @@ def _split_file(text: str) -> Iterator[_Element]:
 
 
 _HARMLESS_OPTION_PATTERN = re.compile(
-    r"-W[\w=-]*|-w|-O[012]?|-j\d*|-threaded|-rtsopts(?:=\w+)?|-fhide-source-paths|-with-rtsopts=[\w-]+|\"-with-rtsopts=[\w -]+\"",
+    r"(?:-W[\w=-]*|-w|-O[012]?|-j\d*|-threaded|-rtsopts(?:=\w+)?|-fhide-source-paths|-main-is\s+[A-Za-z][\w.]*"
+    r"|-with-rtsopts=[\w-]+|\"-with-rtsopts=[\w -]+\")(?:\s+|$)",
     re.ASCII,
 )
 """
-matches the options of GHC that affect neither how a file is parsed nor what is run or read to parse it
+matches an option of GHC that affects neither how a file is parsed nor what is run or read to parse it, up to the next option.
+A quote groups words only at the start of a word, so it is not allowed elsewhere.
 """
 
 
 def _check_ghc_options(value: str) -> None:
-    words = iter(re.findall(r'"[^"]*"|[^\s"]+|"', value))
-    for word in words:
-        if word == "-main-is":
-            word = next(words, "")
-            is_harmless = re.fullmatch(r"[A-Za-z][\w.]*", word, re.ASCII) is not None
-        else:
-            is_harmless = _HARMLESS_OPTION_PATTERN.fullmatch(word) is not None
-        if not is_harmless:
-            raise UnsupportedConfigurationError(f"The option {word!r} is not supported")
+    position = 0
+    while position < len(value):
+        option_match = _HARMLESS_OPTION_PATTERN.match(value, position)
+        if option_match is None:
+            raise UnsupportedConfigurationError(f"The options {value[position:]!r} are not supported")
+        position = option_match.end()
 
 
 def _split_folder(folder: str) -> tuple[str, ...]:
@@ -154,8 +153,13 @@ class CabalPackage:
         :raises UnsupportedConfigurationError: if the file has anything whose effect is not known here
         """
         metadata_elements, components = [], []
+        has_section = False
         for element in _split_file(text):
-            if element.as_field() is not None:
+            is_field = element.as_field() is not None
+            has_section = has_section or not is_field
+            if is_field:
+                if has_section:  # cabal ignores it
+                    raise UnsupportedConfigurationError(f"{element.header!r} stands after a section")
                 metadata_elements.append(element)
             elif cls._COMPONENT_PATTERN.fullmatch(element.header):
                 components.append(cls._read_component(element))
@@ -169,8 +173,10 @@ class CabalPackage:
         if len({options for options, _ in components}) != 1:
             raise UnsupportedConfigurationError("The package has no component, or components with different options")
 
-        # cabal ignores fields that are younger than the file's version
+        # cabal ignores fields that are younger than the file's version, and the language and extensions came with 1.10
         cabal_version = metadata.get("cabal-version", "")
+        if not re.fullmatch(r"1\.1[02]|[2-9]\.\d{1,2}", cabal_version, re.ASCII):
+            raise UnsupportedConfigurationError(f"The cabal-version {cabal_version!r} is not supported")
         return cls((cabal_version, *components[0][0]), frozenset(folder for _, folders in components for folder in folders))
 
     @classmethod
@@ -214,7 +220,7 @@ class HaskellConfiguration:
     The configuration of a cabal project whose `hie.yaml` does no more than to select a cabal project file beside it.
     """
 
-    _HIE_PATTERN = re.compile(r'cradle:\n +cabal:(?:\n +cabalProject: +("?)(?:\./)?(cabal\.project[\w.-]*)\1)?\n*', re.ASCII)
+    _HIE_PATTERN = re.compile(r'cradle:\n( +)cabal:(?:\n\1 +cabalProject: +("?)(?:\./)?(cabal\.project[\w.-]*)\2)?\n*', re.ASCII)
     _PROJECT_FIELDS = frozenset(("packages", "optimization", "tests", "benchmarks"))
     _PROJECT_PACKAGE_FIELDS = frozenset(("ghc-options", "flags"))
 
@@ -238,7 +244,7 @@ class HaskellConfiguration:
         hie_match = self._HIE_PATTERN.fullmatch(self._read(hie_path))
         if hie_match is None:
             raise UnsupportedConfigurationError("hie.yaml does not merely select a cabal project beside it")
-        project_path = root / (hie_match[2] or "cabal.project")
+        project_path = root / (hie_match[3] or "cabal.project")
         for suffix in (".local", ".freeze"):
             if os.path.lexists(f"{project_path}{suffix}"):
                 raise UnsupportedConfigurationError(f"There is a {project_path.name}{suffix}")

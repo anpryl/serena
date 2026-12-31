@@ -2,6 +2,10 @@
 The options with which a Haskell file is parsed are told only for configurations of which every line is understood.
 """
 
+import json
+import random
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -125,6 +129,8 @@ def test_files_outside_the_source_folders_are_refused(project: Path, path: str) 
         ("hie.yaml", "cradle:\n  cabal:\n    component: lib:p\n"),
         ("hie.yaml", 'cradle:\n  cabal:\n    cabalProject: "../cabal.project"\n'),
         ("hie.yaml", "cradle:\n  stack:\n"),
+        ("hie.yaml", HIE_FILE.replace("    cabalProject", "  cabalProject")),
+        ("hie.yaml", HIE_FILE.replace("    cabalProject", " cabalProject")),
         ("hie.yaml", "cradle:\n  bios:\n    program: ./flags\n"),
         ("hie.yaml", HIE_FILE + "dependencies: [x]\n"),
         ("library/hie.yaml", HIE_FILE),
@@ -192,6 +198,8 @@ def test_a_configuration_behind_a_link_is_refused(project: Path, name: str) -> N
         ("-Wall -Wno-orphans", "-Wall,-cpp"),
         ("-threaded -O2", '-threaded" -cpp "-O2'),
         ("build-type:     Simple\n", ""),
+        ("cabal-version: 1.12\n", ""),
+        ("cabal-version: 1.12\n", "cabal-version: 1.8\n"),
         ("build-type:     Simple\n", "build-type: Custom\n"),
         ("build-type:     Simple\n", "build-type: Simple\nBuild-Type: Custom\n"),
         ("library\n  exposed", "custom-setup\n  setup-depends: base\nlibrary\n  exposed"),
@@ -201,6 +209,11 @@ def test_a_configuration_behind_a_link_is_refused(project: Path, name: str) -> N
         ("  exposed-modules:\n", "   exposed-modules:\n"),
         ("      library\n", "      ../library\n"),
         ("      library\n", "      /library\n"),
+        ("    buildable: False\n", "    buildable: False\nlicense: MIT\n"),
+        ("version:        0.1.0\n", "version: 0.1.0\nflag x\n  manual: True\n"),
+        ("-Wall -Wno-orphans", '-W"-with-rtsopts= -XMagicHash -W"'),
+        ("-Wall -Wno-orphans", '-Wall"-with-rtsopts=-N"'),
+        ("-Wall -Wno-orphans", '"-with-rtsopts=-N"-cpp'),
     ],
 )
 def test_other_cabal_files_are_refused(old: str, new: str) -> None:
@@ -236,3 +249,95 @@ def test_an_indented_cabal_file_is_refused() -> None:
 )
 def test_pragmas(contents: str, is_harmless: bool) -> None:
     assert has_only_harmless_pragmas(contents) is is_harmless
+
+
+_CABAL_PARSER = """\
+import qualified Data.ByteString as B
+import Data.Maybe (fromMaybe)
+import Distribution.CabalSpecVersion (showCabalSpecVersion)
+import Distribution.Compiler (CompilerFlavor (GHC), perCompilerFlavorToList)
+import Distribution.PackageDescription
+import Distribution.PackageDescription.Parsec (parseGenericPackageDescriptionMaybe)
+import Distribution.Pretty (prettyShow)
+import System.Environment (getArgs)
+
+infos :: GenericPackageDescription -> [[BuildInfo]]
+infos p = maybe [] (pure . f libBuildInfo) (condLibrary p) ++ g libBuildInfo (condSubLibraries p) ++ g buildInfo (condExecutables p)
+  ++ g testBuildInfo (condTestSuites p) ++ g benchmarkBuildInfo (condBenchmarks p)
+  where
+    g get = map (f get . snd)
+    f get tree = get (condTreeData tree) : concatMap branch (condTreeComponents tree)
+      where branch (CondBranch _ yes no) = f get yes ++ maybe [] (f get) no
+
+describe :: GenericPackageDescription -> String
+describe p = show (showCabalSpecVersion (specVersion d), prettyShow (buildType d), map component (infos p))
+  where
+    d = packageDescription p
+    component is = (maybe "" prettyShow (defaultLanguage (head is)), map prettyShow (concatMap defaultExtensions is), concatMap options is)
+    options i = concatMap snd (perCompilerFlavorToList (options' i)) ++ cppOptions i ++ map prettyShow (oldExtensions i ++ otherExtensions i)
+    options' = Distribution.PackageDescription.options
+
+main :: IO ()
+main = getArgs >>= readFile . head >>= mapM_ one . lines
+  where one path = B.readFile path >>= putStrLn . maybe "()" describe . parseGenericPackageDescriptionMaybe
+"""
+
+
+@pytest.mark.skipif(shutil.which("runghc") is None, reason="GHC is not installed")
+def test_accepted_cabal_files_mean_the_same_to_cabal(tmp_path: Path) -> None:
+    generator = random.Random(0)
+    lines = [
+        *CABAL_FILE.splitlines(),
+        "  default-extensions: CPP",
+        "cabal-version: 1.8",
+        "  ghc-options: -XMagicHash",
+        "  if os(linux)",
+        "library q",
+    ]
+
+    def vary() -> str:
+        varied = CABAL_FILE.splitlines()
+        for _ in range(generator.randint(1, 3)):
+            i, j = generator.randrange(len(varied)), generator.randrange(len(varied))
+            match generator.randrange(5):
+                case 0:
+                    varied.insert(i, varied.pop(j))
+                case 1:
+                    varied.insert(i, generator.choice(lines))
+                case 2:
+                    del varied[i]
+                case 3:
+                    varied[i] = " " * generator.randrange(7) + varied[i].lstrip()
+                case 4:
+                    position = generator.randrange(len(varied[i]) + 1)
+                    varied[i] = varied[i][:position] + generator.choice([" ", '"', ",", "\n", ":", "--", "\\"]) + varied[i][position:]
+        return "\n".join(varied) + "\n"
+
+    # collect variants that are accepted here
+    accepted: dict[Path, CabalPackage] = {}
+    for text in {vary() for _ in range(20_000)}:
+        try:
+            package = CabalPackage.parse(text)
+        except UnsupportedConfigurationError:
+            continue
+        path = tmp_path / f"{len(accepted)}.cabal"
+        path.write_text(text)
+        accepted[path] = package
+
+    # compare with cabal's parser
+    (tmp_path / "Main.hs").write_text(_CABAL_PARSER)
+    (tmp_path / "files").write_text("".join(f"{path}\n" for path in accepted))
+    command = ["runghc", str(tmp_path / "Main.hs"), str(tmp_path / "files")]
+    output = subprocess.run(command, capture_output=True, text=True, check=True, timeout=120).stdout.splitlines()
+    assert len(output) == len(accepted) > 1000
+    num_compared = 0
+    for (path, package), description in zip(accepted.items(), output, strict=True):
+        if description == "()":
+            continue  # cabal refuses the file, so that the language server gives no symbols
+        cabal_version, build_type, components = json.loads(description.replace("(", "[").replace(")", "]"))
+        assert build_type == "Simple", path.read_text()
+        for language, extensions, options in components:
+            assert (cabal_version, language, *extensions) == tuple(o for o in package.parse_options if o or o == language), path.read_text()
+            assert not [option for option in options if option.startswith(("-X", "-cpp", "-F", "@"))], path.read_text()
+        num_compared += 1
+    assert num_compared > 500

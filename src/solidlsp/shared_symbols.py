@@ -206,6 +206,13 @@ class SharedSymbols(ABC):
 
     @property
     @abstractmethod
+    def _language(self) -> str:
+        """
+        The name of the language, for the entries' keys
+        """
+
+    @property
+    @abstractmethod
     def _file_suffix(self) -> str:
         """
         The suffix of the files whose symbols are shared
@@ -247,7 +254,7 @@ class SharedSymbols(ABC):
         dependencies = self._get_dependencies(path, contents)
         if dependencies is None:
             return None
-        context = [self._FORMAT_VERSION, self._file_suffix, repr(self._answer_version), self._executable, dependencies.options]
+        context = [self._FORMAT_VERSION, self._language, repr(self._answer_version), self._executable, *dependencies.options]
         return json.dumps(context), (path, self._digest(contents)), dependencies.configuration_paths
 
     def _get_identity(self, context: str, key: tuple[str, bytes]) -> list[str]:
@@ -364,6 +371,7 @@ class GoSharedSymbols(SharedSymbols):
     only: not on the module, build flags or the platform. Broken code gives the same symbols with and without an earlier version.
     """
 
+    _language = "go"
     _file_suffix = ".go"
     _executable_name_pattern = re.compile("gopls")
 
@@ -378,6 +386,7 @@ class HaskellSharedSymbols(SharedSymbols):
     for it. They are shared for projects with a simple configuration only, see :class:`HaskellConfiguration`.
     """
 
+    _language = "haskell"
     _file_suffix = ".hs"
     _executable_name_pattern = re.compile(r"\.?haskell-language-server-[\d.]+(?:-unwrapped)?")
 
