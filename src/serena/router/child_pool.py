@@ -48,7 +48,7 @@ class ChildOptions:
     untrusted: bool = False
     """whether every child runs untrusted, whatever its project's trust (the router's own ``--untrusted``)"""
 
-    _BOOTSTRAP = "from serena.cli import top_level; top_level()"
+    _RUN = "from serena.cli import top_level; top_level()"
 
     def command(self, root: Path) -> list[str]:
         """
@@ -60,7 +60,7 @@ class ChildOptions:
             sys.executable,
             "-P",
             "-c",
-            self._BOOTSTRAP,
+            f"from serena.router.parent_death import end_with_parent; end_with_parent({os.getpid()}); {self._RUN}",
             "start-mcp-server",
             "--context",
             self.context,
@@ -236,7 +236,8 @@ class _ChildProcess:
         try:
             async with stdio_client(parameters) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session, anyio.create_task_group() as task_group:
-                    task_group.start_soon(self._stop_when_frozen, session, task_group.cancel_scope)
+                    task_group.start_soon(self._stop_when_frozen, session)
+                    task_group.start_soon(self._leave_when_stopped, task_group.cancel_scope)
                     with self._freeze_watch.open_request():
                         await session.initialize()
                         self.activation_text = await self._fetch_activation_text(session)
@@ -245,8 +246,6 @@ class _ChildProcess:
                     self._session = session
                     self._ready.set()
                     self._on_change()
-                    await self._stop.wait()
-                    task_group.cancel_scope.cancel()
         except Exception as e:
             self._failure = self._cause(e)
             log.error("Child Serena for %s failed: %s", self.root, self._failure)
@@ -266,10 +265,15 @@ class _ChildProcess:
             error = error.exceptions[0]
         return error
 
-    async def _stop_when_frozen(self, session: ClientSession, connection: anyio.CancelScope) -> None:
+    async def _leave_when_stopped(self, connection: anyio.CancelScope) -> None:
         """
-        :param connection: the scope in which the connection is used; leaving it ends the process and fails the open calls
+        :param connection: the scope in which the connection is used, the child's start included; leaving it ends the
+            process and fails the open calls
         """
+        await self._stop.wait()
+        connection.cancel()
+
+    async def _stop_when_frozen(self, session: ClientSession) -> None:
         await self._freeze_watch.wait_until_frozen(session)
         log.error("Child Serena for %s is frozen; ending it", self.root)
         self._failure = TimeoutError(
@@ -277,7 +281,6 @@ class _ChildProcess:
             "the next call starts a new one"
         )
         self.stop()
-        connection.cancel()
 
     @classmethod
     async def _fetch_activation_text(cls, session: ClientSession) -> str:

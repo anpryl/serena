@@ -956,6 +956,63 @@ class TestFrozenChild:
         assert same_child
 
 
+class TestEndOfTheRouter:
+    def test_leaving_the_pool_ends_a_child_that_is_frozen_in_its_start(self, tmp_path: Path) -> None:
+        options = FakeChildOptions(context="claude-code", tool_timeout=900, starts=tmp_path / "starts", answers=False)
+        target = CallTarget(root=tmp_path, caller_dir=tmp_path)
+
+        async def main() -> None:
+            async with ChildPool(options) as pool, anyio.create_task_group() as calls:
+                calls.start_soon(pool.activation, target)
+                for _ in range(200):
+                    if options.starts.exists() and options.started():
+                        break
+                    await anyio.sleep(0.05)
+                calls.cancel_scope.cancel()
+
+        asyncio.run(asyncio.wait_for(main(), timeout=30))
+
+        assert options.number_of_starts() == 1 and options.started() == []
+
+    _ROUTER_OF_A_FROZEN_CHILD = """
+import asyncio, sys
+from pathlib import Path
+from serena.router.call_target import CallTarget
+from serena.router.child_pool import ChildOptions, ChildPool
+
+class FrozenChildOptions(ChildOptions):
+    # the match takes years and holds the GIL
+    _RUN = "import os, re; print(os.getpid(), file=open('pid', 'w'), flush=True); re.match('(a+)+$', 'a' * 90 + 'b')"
+
+async def main():
+    root = Path(sys.argv[1])
+    async with ChildPool(FrozenChildOptions(context="claude-code")) as pool:
+        await pool.activation(CallTarget(root=root, caller_dir=root))
+
+asyncio.run(main())
+"""
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="only Linux tells a process of its parent's death")
+    def test_a_child_that_holds_the_gil_ends_after_its_router_was_killed(self, tmp_path: Path) -> None:
+        pid_file = tmp_path / "pid"
+        router = subprocess.Popen([sys.executable, "-c", self._ROUTER_OF_A_FROZEN_CHILD, str(tmp_path)], stdin=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 60
+            while not (pid_file.exists() and pid_file.read_text().strip()):
+                assert router.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            child = psutil.Process(int(pid_file.read_text()))
+        finally:
+            router.kill()
+            router.wait()
+
+        try:
+            child.wait(timeout=20)
+        except psutil.TimeoutExpired:
+            child.kill()
+            pytest.fail("the child outlives its router")
+
+
 class TestEagerStart:
     def test_the_launch_root_has_a_child_and_a_code_file_list_after_claude_code_connects_and_before_any_call(self, tmp_path: Path) -> None:
         harness = RouterHarness(tmp_path, launch_in="main")

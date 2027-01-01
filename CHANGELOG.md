@@ -82,7 +82,8 @@ Status of the `main` branch. Changes prior to the next official version change w
     run with `project_registry: false`, `read_only_config: true` and the `tools` interface. Each router writes its
     children's states to `<SERENA_HOME>/follow_cwd/state/<pid>.json` for a status line. A child that answers neither
     a call within `tool_timeout` nor two pings after it is frozen: it is ended, its calls fail, and the next call
-    starts a new one. The children use the `tool_timeout` that the router read when it started
+    starts a new one. The children use the `tool_timeout` that the router read when it started. On Linux, a child
+    ends within 10 seconds after its router was killed, even if it is frozen
   - Add `serena setup claude-code --follow-cwd`, which registers the router in place of an existing user-level
     `serena` server and merges the mode's hooks into `~/.claude/settings.json`
   - Add hooks for the `--follow-cwd` mode: `check-cwd`, `code-guard`, `code-guard-record`, `brief-subagent` and
