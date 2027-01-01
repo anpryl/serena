@@ -226,6 +226,8 @@ class LanguageServerInterface(ABC):
         """
         Starts communication with the language server. An instance that was stopped, even before its start, cannot be started.
         """
+        if self._is_stopping:
+            raise RuntimeError("The language server was stopped before its start")
         self._start()
 
     @abstractmethod
@@ -547,7 +549,7 @@ class StdioLanguageServer(LanguageServerInterface):
 
         with self._launch_lock:
             if self._is_stopping:
-                raise RuntimeError("The language server was stopped before its process was launched")
+                raise RuntimeError("The language server was stopped before its start")
             process = subprocess_util.ManagedSubprocessLauncher.get_instance().launch(
                 self._process_launch_info, name=f"LS[{self.ls_id.get_key()}]", start_new_session=self._start_independent_lsp_process
             )

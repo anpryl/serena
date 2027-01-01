@@ -1031,6 +1031,25 @@ def test_stopping_all_servers_stops_a_server_whose_start_has_not_returned(_clean
     assert len(errors) == 1
 
 
+def test_a_start_that_fails_leaves_no_process(monkeypatch: pytest.MonkeyPatch, _cleanup_leftover_pids) -> None:
+    factory = _FakeLanguageServerFactory(spawn_process=True)
+    start = _FakeLanguageServer.start
+
+    def fail_after_launch(self: _FakeLanguageServer) -> None:
+        start(self)
+        self.simulate_exit_leaving_processes()
+        raise RuntimeError("simulated: the main process was not launched")
+
+    monkeypatch.setattr(_FakeLanguageServer, "start", fail_after_launch)
+    with pytest.raises(LanguageServerStartFailed):
+        _manager(factory).get_language_server("main.go")
+
+    (failed,) = factory.created
+    assert failed.proc is not None
+    _cleanup_leftover_pids.append(failed.proc.pid)
+    assert failed.proc.poll() is not None
+
+
 def test_a_server_created_after_all_servers_stopped_leaves_no_process(_cleanup_leftover_pids) -> None:
     factory = _FakeLanguageServerFactory(spawn_process=True)
     factory.gate = threading.Event()

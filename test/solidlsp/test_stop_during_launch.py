@@ -2,6 +2,7 @@
 
 import sys
 import threading
+from collections.abc import Iterator
 
 import pytest
 
@@ -12,7 +13,7 @@ from solidlsp.util.subprocess_util import ManagedSubprocess, ManagedSubprocessLa
 
 
 @pytest.fixture
-def launched(monkeypatch: pytest.MonkeyPatch) -> list[ManagedSubprocess[bytes]]:
+def launched(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[ManagedSubprocess[bytes]]]:
     processes: list[ManagedSubprocess[bytes]] = []
     launch = ManagedSubprocessLauncher.launch
 
@@ -21,7 +22,9 @@ def launched(monkeypatch: pytest.MonkeyPatch) -> list[ManagedSubprocess[bytes]]:
         return processes[-1]
 
     monkeypatch.setattr(ManagedSubprocessLauncher, "launch", recording_launch)
-    return processes
+    yield processes
+    for process in processes:
+        process.terminate(timeout=1)
 
 
 def _server() -> StdioLanguageServer:
@@ -43,7 +46,7 @@ def test_a_server_stopped_while_its_process_is_launched_leaves_no_process(
     launched: list[ManagedSubprocess[bytes]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = _server()
-    process_exists, launch_may_return = threading.Event(), threading.Event()
+    process_exists, launch_may_return, stop_began = threading.Event(), threading.Event(), threading.Event()
     launch = ManagedSubprocessLauncher.launch
 
     def slow_launch(*args, **kwargs) -> ManagedSubprocess[bytes]:
@@ -52,19 +55,21 @@ def test_a_server_stopped_while_its_process_is_launched_leaves_no_process(
         launch_may_return.wait(timeout=10)
         return process
 
+    def stop_server() -> None:
+        stop_began.set()
+        server.stop(timeout=1)
+
     monkeypatch.setattr(ManagedSubprocessLauncher, "launch", slow_launch)
     start = threading.Thread(target=server.start)
     start.start()
     assert process_exists.wait(timeout=10)
-    stop = threading.Thread(target=server.stop, kwargs={"timeout": 1})
+    stop = threading.Thread(target=stop_server)
     stop.start()
+    assert stop_began.wait(timeout=10)
     stop.join(timeout=0.5)
     launch_may_return.set()
     start.join(timeout=10)
     stop.join(timeout=10)
 
     (process,) = launched
-    try:
-        assert process.poll() is not None
-    finally:
-        process.terminate(timeout=1)
+    assert process.poll() is not None
