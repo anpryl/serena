@@ -237,7 +237,7 @@ def test_rename_compares_whole_names(renaming_agent: SerenaAgent, monkeypatch: p
 def test_rename_that_moves_the_file_warns_about_the_use_left_in_it(renaming_agent: SerenaAgent, monkeypatch: pytest.MonkeyPatch) -> None:
     path = Path(renaming_agent.get_active_project_or_raise().project_root) / RENAMABLE_PY
     moved_path = path.with_name("moved.py")
-    edits = [_text_edit((0, 4), (0, 5), "g"), _text_edit((1, 4), (1, 5), "g")]
+    edits = [_text_edit((0, 0), (0, 0), "# moved\n"), _text_edit((0, 4), (0, 5), "g"), _text_edit((1, 4), (1, 5), "g")]
     changes = [
         {"kind": "rename", "oldUri": path.as_uri(), "newUri": moved_path.as_uri()},
         {"textDocument": {"uri": moved_path.as_uri(), "version": None}, "edits": edits},
@@ -246,8 +246,8 @@ def test_rename_that_moves_the_file_warns_about_the_use_left_in_it(renaming_agen
     monkeypatch.setattr(language_server, "request_rename_symbol_edit", lambda **_: {"documentChanges": changes})
 
     result = renaming_agent.get_tool(RenameSymbolTool).apply("f", RENAMABLE_PY, "g")
-    assert "1 reference(s) keep the name 'f': test_repo/moved.py:3" in result
-    assert moved_path.read_text() == "def g(): return 1\nx = g()\ny = f()  # f\n"
+    assert "1 reference(s) keep the name 'f': test_repo/moved.py:4" in result
+    assert moved_path.read_text() == "# moved\ndef g(): return 1\nx = g()\ny = f()  # f\n"
 
 
 @pytest.mark.python

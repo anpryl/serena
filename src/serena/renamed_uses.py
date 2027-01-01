@@ -66,7 +66,7 @@ class UsesLeftByRename:
         # collect the references that stay as they are under the symbol's name
         names = self._get_names(declaration)
         references_left = tuple(
-            UsesLeft.Reference(self._renamed_files.get(path, path), line)
+            UsesLeft.Reference(self._renamed_files.get(path, path), line + self._get_line_shift(path, line))
             for (path, line, _), text_range in sorted(references.items())
             if not self._get_edits_touching(path, text_range) and self._read_range(path, text_range) in names
         )
@@ -120,9 +120,24 @@ class UsesLeftByRename:
                 return start <= range_end and range_start <= end
             return start < range_end and range_start < end
 
-        # (a file that is moved can be edited under its new path)
+        return [edit for edit in self._get_edits(relative_path) if touches(edit)]
+
+    def _get_edits(self, relative_path: str) -> list[ls_types.TextEdit]:
+        """
+        :return: the text edits of the file, which the rename can name by its new path if it moves the file
+        """
         paths = {relative_path, self._renamed_files.get(relative_path, relative_path)}
-        return [edit for path in paths for edit in self._text_edits.get(path, ()) if touches(edit)]
+        return [edit for path in paths for edit in self._text_edits.get(path, ())]
+
+    def _get_line_shift(self, relative_path: str, line: int) -> int:
+        """
+        :return: by how many lines the rename moves the text of an unedited line
+        """
+        return sum(
+            edit["newText"].count("\n") - (edit["range"]["end"]["line"] - edit["range"]["start"]["line"])
+            for edit in self._get_edits(relative_path)
+            if edit["range"]["end"]["line"] <= line
+        )
 
     @staticmethod
     def _get_bounds(text_range: ls_types.Range) -> tuple[tuple[int, int], tuple[int, int]]:

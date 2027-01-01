@@ -16,7 +16,7 @@ class UsesLeft:
     class Reference:
         relative_path: str
         line: int
-        """the 0-based line before the rename"""
+        """the 0-based line after the rename"""
 
     references: tuple[Reference, ...] = ()
     """the references to the symbol, as the language server reports them"""

@@ -4,7 +4,6 @@ import json
 import logging
 import os
 from abc import ABC, abstractmethod
-from collections import defaultdict
 from collections.abc import Iterable, Iterator, Reversible
 from contextlib import contextmanager
 from types import TracebackType
@@ -568,11 +567,11 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
 
         # count the uses that stay as they are, before the edit moves them; not knowing them is no reason not to rename
         try:
-            text_edits: dict[str, list[ls_types.TextEdit]] = defaultdict(list)
+            text_edits: dict[str, list[ls_types.TextEdit]] = {}
             renamed_files: dict[str, str] = {}
             for operation in operations:
                 if isinstance(operation, self.EditOperationFileTextEdits):
-                    text_edits[operation.changed_relative_paths[0]].extend(operation.text_edits)
+                    text_edits.setdefault(operation.changed_relative_paths[0], []).extend(operation.text_edits)
                 elif isinstance(operation, self.EditOperationRenameFile):
                     old_path, new_path = operation.changed_relative_paths
                     renamed_files[old_path] = new_path
