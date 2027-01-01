@@ -246,12 +246,18 @@ class Gopls(SolidLanguageServer):
 
     def _can_have_kept_earlier_contents(self, file_buffer: LSPFileBuffer) -> bool:
         """
-        :return: whether gopls may answer from earlier contents of the file, even though it is told of a change: it does not read a file
-            again whose inode and modification time are the same, as after `cp -p` over the file
+        :return: whether gopls may answer from earlier contents of the file, even though it is told of a change.
+
+            gopls does not read a file again whose inode and modification time are the same, as after `cp -p` over the file. It keeps the
+            contents only if that time was at least two seconds ago when it read them (`memoizedFS.ReadFile` in its `fs_memoized.go`). So
+            if it kept earlier contents, the file was written after gopls was started, and at least two seconds after the modification
+            time that it has now. The time of the last status change tells both, as it cannot be set back.
         """
-        tolerance_ns = 2 * 10**9
+        min_kept_age_ns = 2 * 10**9
+        clock_tolerance_ns = 10**9  # file systems can round times to seconds
         status = file_buffer.abs_path.stat()
-        return status.st_ctime_ns > self._start_time_ns - tolerance_ns and status.st_ctime_ns - status.st_mtime_ns > tolerance_ns
+        was_changed_since_start = status.st_ctime_ns >= self._start_time_ns - clock_tolerance_ns
+        return was_changed_since_start and status.st_ctime_ns - status.st_mtime_ns >= min_kept_age_ns - clock_tolerance_ns
 
     @override
     def _normalize_symbol_name(self, symbol: RawDocumentSymbol, relative_file_path: str) -> str:
