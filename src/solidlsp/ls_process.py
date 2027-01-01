@@ -224,9 +224,8 @@ class LanguageServerInterface(ABC):
 
     def start(self) -> None:
         """
-        Starts communication with the language server
+        Starts communication with the language server. An instance that was stopped, even before its start, cannot be started.
         """
-        self._is_stopping = False
         self._start()
 
     @abstractmethod
@@ -525,6 +524,10 @@ class StdioLanguageServer(LanguageServerInterface):
         self._process: ManagedSubprocess[bytes] | None = None
         self._start_independent_lsp_process = start_independent_lsp_process
         self._stdin_lock = threading.Lock()
+        self._launch_lock = threading.Lock()
+        """
+        held while the process is launched, such that a stop finds either the process or no launch at all
+        """
 
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
@@ -542,10 +545,13 @@ class StdioLanguageServer(LanguageServerInterface):
     def _start(self) -> None:
         log.info("Starting language server process via command: %s", self._process_launch_info.cmd)
 
-        process = subprocess_util.ManagedSubprocessLauncher.get_instance().launch(
-            self._process_launch_info, name=f"LS[{self.ls_id.get_key()}]", start_new_session=self._start_independent_lsp_process
-        )
-        self._process = process
+        with self._launch_lock:
+            if self._is_stopping:
+                raise RuntimeError("The language server was stopped before its process was launched")
+            process = subprocess_util.ManagedSubprocessLauncher.get_instance().launch(
+                self._process_launch_info, name=f"LS[{self.ls_id.get_key()}]", start_new_session=self._start_independent_lsp_process
+            )
+            self._process = process
 
         # Check if process terminated immediately
         if process.returncode is not None:
@@ -568,6 +574,9 @@ class StdioLanguageServer(LanguageServerInterface):
         ).start()
 
     def _stop(self, timeout: float) -> None:
+        # wait for a launch in progress; a later one sees that the server is stopping
+        with self._launch_lock:
+            pass
         if self._process is None:
             log.debug("Server process is None, cannot shutdown.")
             return
