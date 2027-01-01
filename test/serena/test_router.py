@@ -962,20 +962,21 @@ class TestEndOfTheRouter:
         target = CallTarget(root=tmp_path, caller_dir=tmp_path)
 
         async def main() -> None:
-            async with ChildPool(options) as pool, anyio.create_task_group() as calls:
-                calls.start_soon(pool.activation, target)
+            async with ChildPool(options) as pool:
+                call = asyncio.create_task(pool.activation(target))
                 for _ in range(200):
                     if options.starts.exists() and options.started():
                         break
-                    await anyio.sleep(0.05)
-                calls.cancel_scope.cancel()
+                    await asyncio.sleep(0.05)
+            with pytest.raises(ChildFailedError, match="the router is shutting down"):
+                await call
 
         asyncio.run(asyncio.wait_for(main(), timeout=30))
 
         assert options.number_of_starts() == 1 and options.started() == []
 
     _ROUTER_OF_A_FROZEN_CHILD = """
-import asyncio, sys
+import asyncio, signal, sys
 from pathlib import Path
 from serena.router.call_target import CallTarget
 from serena.router.child_pool import ChildOptions, ChildPool
@@ -985,6 +986,8 @@ class FrozenChildOptions(ChildOptions):
     _RUN = "import os, re; print(os.getpid(), file=open('pid', 'w'), flush=True); re.match('(a+)+$', 'a' * 90 + 'b')"
 
 async def main():
+    # a child inherits the blocked signals of its router
+    signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGUSR1, signal.SIGALRM))
     root = Path(sys.argv[1])
     async with ChildPool(FrozenChildOptions(context="claude-code")) as pool:
         await pool.activation(CallTarget(root=root, caller_dir=root))

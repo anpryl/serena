@@ -60,7 +60,7 @@ class ChildOptions:
             sys.executable,
             "-P",
             "-c",
-            f"from serena.router.parent_death import end_with_parent; end_with_parent({os.getpid()}); {self._RUN}",
+            f"from serena.router.parent_death import end_with_parent; end_with_parent(); {self._RUN}",
             "start-mcp-server",
             "--context",
             self.context,
@@ -271,6 +271,8 @@ class _ChildProcess:
             process and fails the open calls
         """
         await self._stop.wait()
+        if self._failure is None and not self._ready.is_set():
+            self._failure = InterruptedError("the router is shutting down")
         connection.cancel()
 
     async def _stop_when_frozen(self, session: ClientSession) -> None:
