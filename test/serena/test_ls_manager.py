@@ -1050,6 +1050,26 @@ def test_a_start_that_fails_leaves_no_process(monkeypatch: pytest.MonkeyPatch, _
     assert failed.proc.poll() is not None
 
 
+def test_a_start_that_fails_is_reported_even_if_the_cleanup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(self: _FakeLanguageServer, **kwargs: Any) -> None:
+        raise OSError("simulated")
+
+    monkeypatch.setattr(_FakeLanguageServer, "start", fail)
+    monkeypatch.setattr(_FakeLanguageServer, "stop", fail)
+    manager = _manager(_FakeLanguageServerFactory())
+    errors: list[Exception] = []
+
+    def call() -> None:
+        try:
+            manager.get_language_server("main.go")
+        except Exception as e:
+            errors.append(e)
+
+    _call_in_thread(call).join(timeout=5)
+
+    assert [type(e) for e in errors] == [LanguageServerStartFailed]
+
+
 def test_a_server_created_after_all_servers_stopped_leaves_no_process(_cleanup_leftover_pids) -> None:
     factory = _FakeLanguageServerFactory(spawn_process=True)
     factory.gate = threading.Event()

@@ -347,7 +347,10 @@ class LanguageServerManager:
                 log.error(f"Error starting language server {ls_id.get_key()}: {e}", exc_info=e)
                 if ls is not None:
                     # the processes that it started beside its own, such as the companion of a Vue server
-                    self._stop_language_server(ls)
+                    try:
+                        self._stop_language_server(ls)
+                    except Exception as stop_error:
+                        log.error(f"Error stopping language server {ls_id.get_key()} after its failed start", exc_info=stop_error)
                 with self._lock:
                     self._failed[ls_id] = self._StartFailure(e, time.monotonic())
                     del self._starting[ls_id]
