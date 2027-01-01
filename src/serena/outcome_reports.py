@@ -8,13 +8,20 @@ from serena.util.path_renderer import PathRenderer
 @dataclass(frozen=True)
 class UsesLeft:
     """
-    The uses of a renamed symbol that the rename did not change, as far as they were determined.
+    The places that hold a renamed symbol's old name after the rename, as far as they were determined. Whether they are right as they
+    are is not known.
     """
 
-    n_references: int = 0
-    """the number of references, as the language server reports them"""
-    n_files_with_name: int = 0
-    """the number of other files that hold the name, if the language server may not know the uses in them"""
+    @dataclass(frozen=True)
+    class Reference:
+        relative_path: str
+        line: int
+        """the 0-based line before the rename"""
+
+    references: tuple[Reference, ...] = ()
+    """the references to the symbol, as the language server reports them"""
+    files_with_name: tuple[str, ...] = ()
+    """the other files that hold the name, if the language server may not know the uses in them"""
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,13 @@ class RenameOutcome:
     """the number of changes made: text edits and renamed files"""
     uses_left: UsesLeft
 
+    _MAX_PLACES = 10
+
+    @classmethod
+    def _join(cls, places: list[str]) -> str:
+        num_omitted = len(places) - cls._MAX_PLACES
+        return ", ".join(places[: cls._MAX_PLACES]) + (f" and {num_omitted} more" if num_omitted > 0 else "")
+
     def message(self) -> str:
         """
         :return: the report of the rename, naming the changed files and warning of uses it left
@@ -40,16 +54,18 @@ class RenameOutcome:
         renderer = PathRenderer.current()
         files = ", ".join(renderer.render(f) for f in self.changed_files)
         msg = f"Successfully renamed '{self.name_path}' to '{self.new_name}' ({self.n_changes} changes applied in: {files})"
-        if self.uses_left.n_references > 0:
+        if self.uses_left.references:
+            places = self._join([f"{renderer.render(ref.relative_path)}:{ref.line + 1}" for ref in self.uses_left.references])
             msg += (
-                f"\nWarning: {self.uses_left.n_references} reference(s) to '{self.name_path}' were left unchanged. "
-                "Search the project for the name and rename the remaining uses by hand."
+                f"\nWarning: {len(self.uses_left.references)} reference(s) keep the name '{self.name}': {places}. Check them, and rename "
+                "them by hand unless the rename kept the old name for them, as in `export { new as old }`."
             )
-        elif self.uses_left.n_files_with_name > 0:
+        elif self.uses_left.files_with_name:
+            places = self._join([renderer.render(path) for path in self.uses_left.files_with_name])
             msg += (
-                f"\nWarning: {self.uses_left.n_files_with_name} other file(s) hold the name '{self.name}' and were left unchanged. "
-                "The language server may not know whether they use the symbol (e.g. a JavaScript project without jsconfig.json or "
-                "tsconfig.json). Search the project for the name and rename the uses by hand."
+                f"\nWarning: {len(self.uses_left.files_with_name)} other file(s) hold the name '{self.name}': {places}. The language server "
+                "may not know whether they use the symbol (e.g. a JavaScript project without jsconfig.json or tsconfig.json). Check them, "
+                "and rename the uses by hand."
             )
         return msg
 

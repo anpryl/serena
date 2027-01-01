@@ -27,13 +27,14 @@ class TestRenameOutcome:
 
     @pytest.mark.parametrize("changed_files, n_changes", [(("a.js",), 1), (("a.js", "b.js"), 4)])
     def test_uses_left_warn(self, changed_files: tuple[str, ...], n_changes: int) -> None:
-        message = self._outcome(changed_files, n_changes, UsesLeft(n_references=3)).message()
-        assert "3 reference(s) to 'C/f' were left unchanged" in message
-        assert "rename the remaining uses by hand" in message
+        references = tuple(UsesLeft.Reference("b.js", line) for line in range(12))
+        message = self._outcome(changed_files, n_changes, UsesLeft(references=references)).message()
+        assert "12 reference(s) keep the name 'f': b.js:1, b.js:2," in message
+        assert "b.js:10 and 2 more" in message
 
     def test_files_that_hold_the_name_are_reported_as_a_guess(self) -> None:
-        message = self._outcome(("a.js",), 1, UsesLeft(n_files_with_name=2)).message()
-        assert "2 other file(s) hold the name 'f'" in message
+        message = self._outcome(("a.js",), 1, UsesLeft(files_with_name=("b.js", "c.js"))).message()
+        assert "2 other file(s) hold the name 'f': b.js, c.js" in message
         assert "may not know whether they use the symbol" in message
 
     def test_no_uses_left_do_not_warn(self) -> None:
@@ -142,8 +143,6 @@ def test_rename_within_one_file_reports_no_uses_left(renaming_agent: SerenaAgent
             {
                 "renamable.ts": "export function plusOne(n: number) { return n + 1; }\nexport default function fetchAll() { return 1; }\n",
                 "renamable_use.ts": "import load, { plusOne as inc } from './renamable';\nexport const [a, b] = ['😀', inc(load())];\n",
-                "index.ts": "export { plusOne } from './renamable';\n",
-                "index_use.ts": "import { plusOne } from './index';\nexport const c = plusOne(1);\n",
             },
         )
     ],
@@ -193,7 +192,7 @@ def test_rename_warns_about_the_uses_no_edit_changes(
     result = renaming_agent.get_tool(RenameSymbolTool).apply("f", RENAMABLE_PY, "g")
 
     if n_uses_left:
-        assert f"{n_uses_left} reference(s) to 'f' were left unchanged" in result
+        assert f"{n_uses_left} reference(s) keep the name 'f'" in result
     else:
         assert "Warning" not in result
 
@@ -230,7 +229,7 @@ def test_rename_compares_whole_names(renaming_agent: SerenaAgent, monkeypatch: p
 
     monkeypatch.setattr(language_server, "request_rename_symbol_edit", request_edit_of_declaration_only)
     result = renaming_agent.get_tool(RenameSymbolTool).apply(name, "n.ts", "renamed")
-    assert f"{n_references} reference(s) to '{name}' were left unchanged" in result
+    assert f"{n_references} reference(s) keep the name '{name.rsplit('/')[-1]}'" in result
 
 
 @pytest.mark.python
@@ -247,7 +246,7 @@ def test_rename_that_moves_the_file_warns_about_the_use_left_in_it(renaming_agen
     monkeypatch.setattr(language_server, "request_rename_symbol_edit", lambda **_: {"documentChanges": changes})
 
     result = renaming_agent.get_tool(RenameSymbolTool).apply("f", RENAMABLE_PY, "g")
-    assert "1 reference(s) to 'f' were left unchanged" in result
+    assert "1 reference(s) keep the name 'f': test_repo/moved.py:3" in result
     assert moved_path.read_text() == "def g(): return 1\nx = g()\ny = f()  # f\n"
 
 

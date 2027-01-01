@@ -576,7 +576,7 @@ class LanguageServerCodeEditor(CodeEditor[LanguageServerSymbol]):
                 elif isinstance(operation, self.EditOperationRenameFile):
                     old_path, new_path = operation.changed_relative_paths
                     renamed_files[old_path] = new_path
-            uses_left = UsesLeftByRename(self.project, symbol, relative_path, new_name, text_edits, renamed_files).find(lang_server)
+            uses_left = UsesLeftByRename(self.project, symbol, relative_path, text_edits, renamed_files).find(lang_server)
         except Exception as e:
             log.warning("Could not determine the uses that the rename of '%s' leaves", name_path, exc_info=e)
             uses_left = UsesLeft()
