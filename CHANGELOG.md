@@ -5,6 +5,8 @@ Status of the `main` branch. Changes prior to the next official version change w
 * General:
   - Language servers' symbols can be shared between the checkouts of a repository, so that a new worktree or clone needs no new
     analysis (setting `shared_symbol_store`, for Go, off by default)
+  - Fix: the warning after a rename compared names up to the first character other than a letter, digit, `_` or `$`, and called files
+    that merely hold the name uses of the symbol
   - Fix: a search for references failed if the language server returned one behind the end of a file that became shorter
   - Fix: a file replaced by one with an earlier modification time was not reported to the language servers
   - Haskell: a module that is created while the language server runs has symbols as soon as a cabal file lists it, as the server is told

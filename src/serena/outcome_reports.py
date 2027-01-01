@@ -6,6 +6,18 @@ from serena.util.path_renderer import PathRenderer
 
 
 @dataclass(frozen=True)
+class UsesLeft:
+    """
+    The uses of a renamed symbol that the rename did not change, as far as they were determined.
+    """
+
+    n_references: int = 0
+    """the number of references, as the language server reports them"""
+    n_files_with_name: int = 0
+    """the number of other files that hold the name, if the language server may not know the uses in them"""
+
+
+@dataclass(frozen=True)
 class RenameOutcome:
     """
     What a rename did, as facts, and the message that reports them.
@@ -17,8 +29,7 @@ class RenameOutcome:
     """the files touched by the rename, relative to the project root"""
     n_changes: int
     """the number of changes made: text edits and renamed files"""
-    n_uses_left: int
-    """the number of uses of the symbol that the rename did not change (references the language server reports, or other files that hold the name); 0 if it was not determined"""
+    uses_left: UsesLeft
 
     def message(self) -> str:
         """
@@ -27,11 +38,16 @@ class RenameOutcome:
         renderer = PathRenderer.current()
         files = ", ".join(renderer.render(f) for f in self.changed_files)
         msg = f"Successfully renamed '{self.name_path}' to '{self.new_name}' ({self.n_changes} changes applied in: {files})"
-        if self.n_uses_left > 0:
+        if self.uses_left.n_references > 0:
             msg += (
-                f"\nWarning: {self.n_uses_left} other use(s) of '{self.name_path}' were left unchanged. "
-                "The language server may not know the project's other files (e.g. a JavaScript project without jsconfig.json or tsconfig.json). "
+                f"\nWarning: {self.uses_left.n_references} reference(s) to '{self.name_path}' were left unchanged. "
                 "Search the project for the name and rename the remaining uses by hand."
+            )
+        elif self.uses_left.n_files_with_name > 0:
+            msg += (
+                f"\nWarning: {self.uses_left.n_files_with_name} other file(s) hold the name '{self.name_path}' and were left unchanged. "
+                "The language server may not know whether they use the symbol (e.g. a JavaScript project without jsconfig.json or "
+                "tsconfig.json). Search the project for the name and rename the uses by hand."
             )
         return msg
 

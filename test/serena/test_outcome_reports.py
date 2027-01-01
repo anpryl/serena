@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from serena.agent import SerenaAgent
-from serena.outcome_reports import RenameOutcome, SymbolLookupOutcome
+from serena.outcome_reports import RenameOutcome, SymbolLookupOutcome, UsesLeft
 from serena.tools import FindSymbolTool, RenameSymbolTool
 from solidlsp.ls_config import LanguageServerId
 from test.conftest import agent_for_project_context, get_repo_path
@@ -17,22 +17,27 @@ from test.conftest import agent_for_project_context, get_repo_path
 
 class TestRenameOutcome:
     @staticmethod
-    def _outcome(changed_files: tuple[str, ...], n_changes: int, n_uses_left: int) -> RenameOutcome:
-        return RenameOutcome("f", "g", changed_files, n_changes, n_uses_left=n_uses_left)
+    def _outcome(changed_files: tuple[str, ...], n_changes: int, uses_left: UsesLeft = UsesLeft()) -> RenameOutcome:
+        return RenameOutcome("f", "g", changed_files, n_changes, uses_left)
 
     def test_message_names_the_changed_files(self) -> None:
-        message = self._outcome(("a.js", "b.js"), 2, 0).message()
+        message = self._outcome(("a.js", "b.js"), 2).message()
         assert "a.js" in message and "b.js" in message
         assert "Warning" not in message
 
     @pytest.mark.parametrize("changed_files, n_changes", [(("a.js",), 1), (("a.js", "b.js"), 4)])
     def test_uses_left_warn(self, changed_files: tuple[str, ...], n_changes: int) -> None:
-        message = self._outcome(changed_files, n_changes, 3).message()
-        assert "3 other use(s) of 'f' were left unchanged" in message
+        message = self._outcome(changed_files, n_changes, UsesLeft(n_references=3)).message()
+        assert "3 reference(s) to 'f' were left unchanged" in message
         assert "rename the remaining uses by hand" in message
 
+    def test_files_that_hold_the_name_are_reported_as_a_guess(self) -> None:
+        message = self._outcome(("a.js",), 1, UsesLeft(n_files_with_name=2)).message()
+        assert "2 other file(s) hold the name 'f'" in message
+        assert "may not know whether they use the symbol" in message
+
     def test_no_uses_left_do_not_warn(self) -> None:
-        assert "Warning" not in self._outcome(("a.js",), 1, 0).message()
+        assert "Warning" not in self._outcome(("a.js",), 1).message()
 
 
 class TestSymbolLookupOutcome:
@@ -112,7 +117,7 @@ def test_rename_in_js_without_config_reports_the_use_in_the_other_file(renaming_
     use_js = (Path(renaming_agent.get_active_project_or_raise().project_root) / "plain_js/use.js").read_text()
     if "renamed" in use_js:
         pytest.skip("the TypeScript server renamed the use as well; the declaration-only case did not occur")
-    assert "1 other use(s) of 'renamable' were left unchanged" in result
+    assert "1 other file(s) hold the name 'renamable'" in result
 
 
 @pytest.mark.go
@@ -183,9 +188,44 @@ def test_rename_warns_about_the_uses_no_edit_changes(
     result = renaming_agent.get_tool(RenameSymbolTool).apply("f", RENAMABLE_PY, "g")
 
     if n_uses_left:
-        assert f"{n_uses_left} other use(s) of 'f' were left unchanged" in result
+        assert f"{n_uses_left} reference(s) to 'f' were left unchanged" in result
     else:
         assert "Warning" not in result
+
+
+@pytest.mark.typescript
+@pytest.mark.parametrize(
+    "renaming_agent, name, n_references",
+    [
+        # the accent is a character of its own, so that both names begin alike
+        (
+            (
+                LanguageServerId.TYPESCRIPT,
+                {
+                    "n.ts": "export function cafe\u0301() { return 1; }\n",
+                    "u.ts": "import { cafe\u0301 as cafe } from './n';\nexport const x = cafe();\n",
+                },
+            ),
+            "cafe\u0301",
+            1,
+        ),
+        ((LanguageServerId.TYPESCRIPT, {"n.ts": "export class C {\n    #f = 1;\n    g() { return this.#f + this.#f; }\n}\n"}), "C/#f", 2),
+    ],
+    indirect=["renaming_agent"],
+    ids=["alias that begins like the name", "name with a special character"],
+)
+def test_rename_compares_whole_names(renaming_agent: SerenaAgent, monkeypatch: pytest.MonkeyPatch, name: str, n_references: int) -> None:
+    language_server = renaming_agent.get_language_server_manager_or_raise().get_language_server("n.ts")
+    request_edit = language_server.request_rename_symbol_edit
+
+    def request_edit_of_declaration_only(**kwargs):
+        edit = request_edit(**kwargs)
+        changes = {uri: edits for uri, edits in edit["changes"].items() if uri.endswith("/n.ts")}
+        return {"changes": {uri: sorted(edits, key=lambda e: e["range"]["start"]["line"])[:1] for uri, edits in changes.items()}}
+
+    monkeypatch.setattr(language_server, "request_rename_symbol_edit", request_edit_of_declaration_only)
+    result = renaming_agent.get_tool(RenameSymbolTool).apply(name, "n.ts", "renamed")
+    assert f"{n_references} reference(s) to '{name}' were left unchanged" in result
 
 
 @pytest.mark.python
