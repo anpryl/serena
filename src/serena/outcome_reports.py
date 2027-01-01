@@ -24,6 +24,8 @@ class RenameOutcome:
     """
 
     name_path: str
+    name: str
+    """the symbol's name as searched for in the files"""
     new_name: str
     changed_files: tuple[str, ...]
     """the files touched by the rename, relative to the project root"""
@@ -45,7 +47,7 @@ class RenameOutcome:
             )
         elif self.uses_left.n_files_with_name > 0:
             msg += (
-                f"\nWarning: {self.uses_left.n_files_with_name} other file(s) hold the name '{self.name_path}' and were left unchanged. "
+                f"\nWarning: {self.uses_left.n_files_with_name} other file(s) hold the name '{self.name}' and were left unchanged. "
                 "The language server may not know whether they use the symbol (e.g. a JavaScript project without jsconfig.json or "
                 "tsconfig.json). Search the project for the name and rename the uses by hand."
             )
